@@ -551,15 +551,14 @@ wait for one (regression: wedged slot silenced all later speech)."
       (should (equal "Second." (plist-get pilish-speak--playing :text))))))
 
 
-(ert-deftest pilish-speak-play-from-dead-fetch-gets-eof ()
-  "Adoption race: FETCH exited before play-from attached its sentinel
-must still EOF the player.  Without the inline status check, mpv waits
-forever for data, holding the queue slot until the reply's final clear
-(observed as ~60s of silence with six entries queued behind)."
+(ert-deftest pilish-speak-write-entry-dead-fetch-gets-done ()
+  "Adoption race: a FETCH that exited before its sentinel attached
+must still complete DONE (inline status check); without it the entry
+would hang the pump.  BUF is released, never orphaned."
   (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
              (lambda () (list (executable-find "cat") "-"))))
     (let ((done-val 'unset)
-          (pilish-speak-player--player nil)
+          (pilish-speak-player--stream nil)
           (pilish-speak-player--fetch nil)
           (buf (generate-new-buffer " *t-dead-fetch*")))
       (unwind-protect
@@ -568,17 +567,76 @@ forever for data, holding the queue slot until the reply's final clear
             (let ((fetch (make-process :name "dead-fetch" :noquery t
                                        :command (list (executable-find "true")))))
               (while (process-live-p fetch) (accept-process-output nil 0.05))
-              (pilish-speak-player--play-from
+              (pilish-speak-player--write-entry
                buf fetch
                (lambda (&optional e) (setq done-val e)))
               (let ((deadline (+ (float-time) 5)))
                 (while (and (eq done-val 'unset) (< (float-time) deadline))
                   (accept-process-output nil 0.05))
                 (should (eq done-val nil))
-                ;; BUF must be released by playback, not orphaned: one
-                ;; leak per sentence was the norm.
                 (should-not (buffer-live-p buf)))))
+        (pilish-speak-player-stop)
+        (when pilish-speak-player--idle-timer
+          (cancel-timer pilish-speak-player--idle-timer)
+          (setq pilish-speak-player--idle-timer nil))
         (when (buffer-live-p buf) (kill-buffer buf))))))
+
+(ert-deftest pilish-speak-stream-pads-and-reuses-process ()
+  "One stream serves both entries: header once, lead/gap silence in
+the exact sizes, no second player process.  The pads are what stop
+the first and last words of a reply from being clipped."
+  (skip-unless (executable-find "sh"))
+  (let* ((out (make-temp-file "ps-stream"))
+         (done-count 0)
+         (pilish-speak-player--stream nil)
+         (pilish-speak-player--fetch nil)
+         (pilish-speak-player--stream-first nil))
+    (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
+               (lambda ()
+                 (list (executable-find "sh") "-c"
+                       (format "cat > %s" out)))))
+      (unwind-protect
+          (progn
+            (let ((b1 (generate-new-buffer " *t-e1*"))
+                  (b2 (generate-new-buffer " *t-e2*")))
+              (with-current-buffer b1 (insert "AAAA"))
+              (with-current-buffer b2 (insert "BBBB"))
+              (pilish-speak-player--write-entry
+               b1 nil (lambda (&optional _e) (setq done-count (1+ done-count))))
+              (pilish-speak-player--write-entry
+               b2 nil (lambda (&optional _e) (setq done-count (1+ done-count)))))
+            (should (= done-count 2))
+            (pilish-speak-player--close-stream)
+            (let ((deadline (+ (float-time) 5)))
+              (while (and pilish-speak-player--stream
+                          (< (float-time) deadline))
+                (accept-process-output nil 0.05)))
+            (let* ((bytes (with-temp-buffer
+                            (set-buffer-multibyte nil)
+                            (insert-file-contents-literally out)
+                            (buffer-string)))
+                   (lead (* 48 pilish-speak-player--lead-silence-ms))
+                   (gap (* 48 pilish-speak-player--gap-silence-ms))
+                   (tail (* 48 pilish-speak-player--tail-silence-ms)))
+                            (should (equal "RIFF" (substring bytes 0 4)))
+              ;; Exactly one header: the same process served both.
+              (should-not (string-search "RIFF" bytes 1))
+              ;; Lead pad is silent, then entry one at its exact offset.
+              (should (equal (make-string lead 0) (substring bytes 44 (+ 44 lead))))
+              (should (equal "AAAA" (substring bytes (+ 44 lead)
+                                               (+ 44 lead 4))))
+              (should (equal (make-string gap 0)
+                             (substring bytes (+ 44 lead 4)
+                                        (+ 44 lead 4 gap))))
+              (should (equal "BBBB" (substring bytes (+ 44 lead 4 gap)
+                                               (+ 44 lead 4 gap 4))))
+              ;; Close appended the trailing drain pad, nothing else.
+              (should (equal (+ 44 lead 4 gap 4 tail) (length bytes)))))
+        (pilish-speak-player-stop)
+        (when pilish-speak-player--idle-timer
+          (cancel-timer pilish-speak-player--idle-timer)
+          (setq pilish-speak-player--idle-timer nil))
+        (delete-file out)))))
 
 
 ;; ---- paragraph size guard
