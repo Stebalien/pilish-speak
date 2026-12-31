@@ -3,267 +3,369 @@
 :ID:       pilish-speak-design
 :END:
 
-Complete design. Each decision lists its evidence (live probes against this
-machine's Emacs/Pi, or cited precedent). Status markers: [done] settled here;
-[open] unresolved; [v1] first implementation scope.
+Complete design, revised after adversarial review (see Appendix A for every
+finding and its disposition). Each decision is tagged [done] settled, [v1]
+first implementation scope, [open] unresolved. Evidence markers: (probe) =
+live capture, (v3) = re-verified after review against this machine's grammar
+and Pi 1.12 dist/docs, (rev) = from adversarial review.
 
 * 1. Goals
 
 - A persistent *speak / don't-speak mode* (user requirement, not a per-response
   hotkey) that reads Pi's assistant replies aloud while they stream.
-- Never speak code, tables, or TUI/decoration noise; tables get a spoken
-  reference and (optionally) a one-sentence generated summary.
-- Speech lags generation by roughly one sentence.
-- All inference stays on the user's local server (gufo); no cloud.
+- Never speak code, tables, or decoration noise; tables get a spoken reference
+  and (optionally) a one-sentence generated summary.
+- Speech lags generation by roughly one sentence (one line, see §3.2).
+- All inference stays on the user's local server; no cloud.
 
-Non-goals: STT/dictation (separate package, future); reading the *transcript*
-history on demand beyond "re-read last reply"; multilingual tuning beyond
-pass-through; non-pilish frontends.
+Non-goals: STT/dictation (separate package); reading transcript history beyond
+"re-read last reply"; non-pilish frontends.
 
 * 2. Inputs: pilish RPC events  [done]
 
-pilish runs ~pi --mode rpc~ (~make-process~, JSON-RPC, NOT a TUI). Observe via
-~pilish-process-event-functions~ (~pilish-core.el~, called ~(PROCESS EVENT)~
-before the display handler; return nil = observe-only). Never consume events.
+pilish runs ~pi --mode rpc~ via ~make-process~. Observe via
+~pilish-process-event-functions~ (~pilish-core.el:590~; returns nil =
+observe-only; errors isolated; never consumes).
 
-Probe-verified event sequence for one reply (fixture:
-~test/fixtures/probe-table-reply.jsonl~):
+Delivery contract (v3, pilish-core.el:731-748):
+- The hook runs *before* pilish's display handler: we see RAW per-token
+  ~text_delta~ events. Pilish's delta coalescer is display-side and is NOT
+  available to us. (rev#14)
+- Events for EVERY pilish process arrive at every hook function, "including
+  reload candidates"; a replaced process's final stdout is still delivered.
+  Key all state by the PROCESS argument and drop events when
+  ~(not (process-live-p proc))~. (rev#8)
+- The hook runs in the filter's current buffer. The observer MUST only append
+  deltas to the router's buffer and (re)arm a flush timer; parsing happens in
+  the timer callback, outside the filter. Never reparse treesit in the
+  process-filter context. (rev#14)
 
-#+begin_example
-message_start            (role assistant)
-  assistantMessageEvent: thinking_start  contentIndex=0
-  assistantMessageEvent: thinking_delta  contentIndex=0   <- NEVER speak
-  assistantMessageEvent: text_start      contentIndex=1
-  assistantMessageEvent: text_delta      contentIndex=1   <- speak source
-  assistantMessageEvent: thinking_end    contentIndex=0 (authoritative)
-  assistantMessageEvent: text_end        contentIndex=1 (authoritative)
-message_end              message.content = final blocks
-turn_end / agent_end / agent_settled
-#+end_example
+Event map (fixture ~test/fixtures/probe-table-reply.jsonl~):
+- ~message_start~ — begin speech unit. A prompt may produce MANY assistant
+  messages (tool loops, retries).
+- ~assistantMessageEvent~ (~message_update~): ~thinking_*~ NEVER speak
+  (separate contentIndex); ~text_start/text_delta/text_end~ feed the router,
+  keyed by ~contentIndex~.
+- ~message_end~ — authoritative: ~message.content~ is the final message
+  (docs/json.md). FINAL boundary for the router (§3.2).
+- ~turn_end~ / ~agent_end(messages, willRetry)~ / ~agent_settled(aborted)~ —
+  turn lifecycle; ~auto_retry_start/end~ exist (docs/json.md:166).
+- Provider ~error~ event: the stream can end in error/abort WITHOUT emitting
+  ~text_end~ for open blocks (v3: docs/json.md:89 + Pi dist: abort path pushes
+  ~{type:"error"}~ only). A message can therefore end at ~message_end~ with
+  open blocks and no ~text_end~. (rev#1, BLOCKER)
 
-Facts:
-- [done] A markdown table and code fences stream *inside a single ~text~
-  content block* — they are NOT separate content blocks. ~contentIndex~
-  distinguishes content blocks only (thinking vs text vs toolCall).
-- [done] ~text_end.content~ is authoritative (docs/json.md + probe).
-- [done] ~extension_ui_request~ events interleave (our extensions emit them);
-  ignore every event type not listed above.
-- Multiple assistant messages per prompt (tool loops): treat each
-  ~message_start~ as a fresh speech unit; ~agent_settled~ = end of the turn's
-  speaking, flush summaries there.
+Invariants (weakened to per-~contentIndex~, v3, rev#10):
+- A single ~text~ content block CAN contain an entire reply including tables
+  and fences (probe). But block layout is PROVIDER-dependent:
+  openai-completions collapses text into one block; the messages/anthropic
+  converter emits per-block ~text_start/text_end~, so MULTIPLE text blocks per
+  message (text, toolCall, text) are real (docs message-types.md). The router
+  must handle N text blocks; tests must cover it.
+- ~text_end.content~ is authoritative; deltas may be rewritten by providers
+  (surrogate sanitization), so deltas ≠ authoritative in edge cases (§3.3).
+
+Abort/retry policy (rev#1, #9):
+- Any ~error~ event, ~agent_settled~ with ~aborted:t~, or
+  ~auto_retry_start~: *clear the queue and stop playback immediately* — the
+  user pressed stop or the answer is being regenerated. For retries, announce
+  once: "Retrying." Do not attempt dedup of already-spoken prose.
+- Speak the aborted tail only if it ends in a complete sentence already past
+  the hold line (it will, by §3.2 — nothing special needed beyond clearing).
 
 * 3. Region router: tree-sitter markdown  [done]
 
-Grammar facts (probe against this machine: Emacs 32.0.50, grammar from
-=nix .../emacs-packages-deps/lib=; pilish installs v0.5.4 recipe,
-~pilish-essential-grammar-recipes~):
-
-- top level: ~document > section > blocks~ — *flatten ~section~*, a reply with
-  no headings is ONE section containing all blocks.
-- block node types (v0.5.4): ~paragraph~, ~pipe_table~ (children
-  ~pipe_table_header~, ~pipe_table_delimiter_row~, ~pipe_table_row~),
-  ~fenced_code_block~ (child ~info_string > language~), ~html_block~,
-  ~thematic_break~, ~atx_heading~, ~setext_heading~, ~block_quote~,
-  ~list~/~list_item~, ~paragraph > inline~ (inline grammar).
-- [done] Classification wobble PROBED: ~| a | b |\n~ alone = ~paragraph;~
-  reclassifies to ~pipe_table~ when ~|---|~ arrives.
-- Grammar discovery differs by version: Emacs 32 uses ~treesit-extra-load-path~
-  (no ~treesit-grammars-dir~); Emacs 30/31 use ~treesit-grammars-dir~. Tests
-  must set whichever exists; runtime: depend on pilish (it guarantees
-  installation; verify ~treesit-language-available-p~ at startup).
+Grammar facts (all re-verified live on this machine's grammar, v3):
+- top level: ~document > section > blocks~ — flatten ~section~.
+- tables: ~pipe_table~ (~pipe_table_header~, ~pipe_table_delimiter_row~,
+  ~pipe_table_row~). GFM tables do NOT require leading pipes:
+  "Fruit | Color\n--- | ---" parses as ~pipe_table~. (rev#2)
+- tables inside quotes: ~block_quote > pipe_table~ — the ~"> " prefix defeats
+  any line regex anchored at ~^~. (rev#2)
+- code: ~fenced_code_block~ (children ~info_string > language~) covers both
+  ``` and ~~~ fences (v3). ~indented_code_block~ is a SEPARATE node — it MUST
+  be in the do-not-speak set; a 4-space-indented stack trace ending in "."
+  would otherwise stream as prose. (rev#3)
+- also in do-not-speak set: ~html_block~, ~thematic_break~, ~block_quote~
+  marker lines (handled by recursion, markers never spoken).
+- ~paragraph > inline~; inline children may be anonymous
+  (~treesit-node-child ... t~ can return nil — skip).
+- Grammar discovery: Emacs 32 ~treesit-extra-load-path~; Emacs 30/31
+  ~treesit-grammars-dir~. Depend on pilish (~pilish-essential-grammar-recipes~);
+  verify ~treesit-language-available-p~ at mode-on; refuse with guidance if nil.
 
 ** 3.1 Buffer model
 
-- One hidden buffer + one incremental ~treesit-parser~ *per active text block*
-  (~contentIndex~), fed raw ~text_delta~. NEVER parse the chat buffer
-  (overlays/jit-lock; separate lifecycle).
-- Buffers killed at ~message_end~.
+- One hidden buffer + one incremental parser per (~process~, ~contentIndex~);
+  fed raw deltas by the observer (append-only, §2 contract). Buffers, parsers,
+  timers killed at ~message_end~ AND at process exit (§7 lifecycle).
+- State lives in ~(process-get proc 'pilish-speak-routers)~ keyed by
+  contentIndex — not in buffers, which get recreated by reload/fork.
 
-** 3.2 Speaking position
+** 3.2 Settlement and the hold-last-line rule  [done, revised]
 
-State per router: ~spoken-end~ (monotonic byte position in the buffer),
-~announced-end~ (position through which non-prose announcements were queued).
+State per router: ~spoken-end~ (buffer position, monotonic),
+~announced-end~ (position through which non-prose announcements were queued),
+~armed-at~ (position from which speaking is allowed, §7 mid-enable).
 
-On each flush (coalesced, mirror pilish's ~pilish--stream-delta-render-interval~
-0.05s; cheap gate first: if no ~|~ or ~```~ appeared since last parse, the tree
-is all prose — see 3.4, sentence path without query):
+Flush (timer, ≥ ~pilish-speak-flush-interval~ 0.05s apart, outside the filter):
+1. Parse; blocks = document children with ~section~ flattened, in order,
+   whitespace-only dropped.
+2. *Settlement*: a block is settled iff it is not the last block, OR the
+   router is finalized. Finalization triggers (revised, rev#1): ~text_end~
+   (fast path, early) OR ~message_end~ (authoritative, ALWAYS fires — the
+   guaranteed boundary). On ~message_end~, re-slice the authoritative block
+   text through the router as final.
+3. *Hold-last-line* (replaces the leading-pipe guard, rev#2/#3):
+   - Settled paragraph: speak region max(start, spoken-end, armed-at) .. end.
+   - Unsettled last paragraph: speak only through the end of the
+     *second-to-last* complete line (the last complete line is HELD).
+   - Rationale (the review forced the general rule): ANY reclassification of
+     a line is decided by the line that FOLLOWS it — table header (with or
+     without leading pipes, quoted or not) by the delimiter row; setext
+     heading by "===" / "---". Holding the final complete line covers the
+     entire family; the previous leading-pipe guard was unsound (missed
+     pipeless tables and ~"> |"~ prefixes, both probe-verified).
+   - Setext note: a held line reclassified as ~setext_heading~ then speaks
+     the same bytes via the heading path — harmless.
+   - Latency cost: trailing sentences wait one line (~one sentence). Accepted.
+4. Walk blocks in order (see §4 announcements):
+   - ~paragraph~, ~atx_heading~, ~setext_heading~: speak text per (3).
+   - ~pipe_table~, ~fenced_code_block~, ~indented_code_block~, ~html_block~:
+     speak nothing from content; at settlement, queue announcement + summary
+     placeholder (§5); advance ~spoken-end~ and ~announced-end~.
+   - ~list~, ~block_quote~: recurse; contained paragraphs speak (markers
+     never do); [v1] no counted announcement. [open] counted-style option.
 
-1. Parse; collect block nodes = children of document with ~section~ flattened,
-   in order, dropping whitespace-only nodes.
-2. *Settlement*: a block is settled if it is not the LAST block, or the router
-   is finalized (~text_end~). Rationale (probed): only the last block can be
-   reclassified by future bytes.
-3. Walk blocks in order:
-   - ~paragraph~ (or ~atx_heading~/~setext_heading~ — speak heading text):
-     speak region ~max(start, spoken-end) .. limit~ where limit is
-     - settled: block end;
-     - unsettled last block: end of last *complete line*; and never speak a
-       complete line matching ~^[ \t]*\|~ (the table-header case; the only
-       harmful reclassification — setext-heading reclassification speaks the
-       same bytes, harmless).
-     Advance ~spoken-end~.
-   - ~pipe_table~ / ~fenced_code_block~ / ~html_block~: speak nothing;
-     when settled and past ~announced-end~, queue an announcement (§4) and
-     summary job (§5); advance ~spoken-end~ and ~announced-end~.
-   - ~list~, ~block_quote~: recurse into children (paragraphs inside get
-     spoken; the list marker itself never does). [v1: speak contained
-     paragraphs; counted-announcement like screen readers is [open] nice-to-have]
+** 3.3 text_end reconciliation  [done, revised] (rev#4)
 
-** 3.3 text_end reconciliation
-
-Deltas and ~text_end.content~ should be identical (probe: identical). On
-mismatch: buffer contents are replaced by the authoritative string; ~spoken-end~
-is re-interpreted as a *character count into spoken bytes*; any text already
-spoken is never re-spoken; remainder from ~spoken-end~ is re-queued through the
-router as a fresh suffix. Log a warning.
+The old "re-interpret spoken-end as a byte count" was incoherent (three
+domains). New, implementable spec:
+- The router accumulates the delta text in its buffer; the *spoken* text is
+  not retained separately (only its position, ~spoken-end~).
+- On ~text_end~ (or ~message_end~ re-slice): if authoritative == buffer
+  content, finalize. Else: compute the longest common prefix (LCP) length L.
+  - If L >= spoken-end: everything spoken still matches. Replace buffer tail
+    (L..end) with authoritative remainder; continue speaking from
+    ~spoken-end~. Correct by construction.
+  - If L < spoken-end: we already spoke text the provider has rewritten
+    (rare; surrogate sanitization). No take-backs: do NOT rewind (~spoken-end~
+    replay = duplicate audio); continue from ~spoken-end~ into the new tail
+    and log a warning naming the divergence point. Spoken bytes L..spoken-end
+    are accepted as lost-fidelity; audio already left the building.
 
 ** 3.4 Sentence chunker (prose only)
 
-- Operates inside ~paragraph~ nodes only — a paragraph node can NEVER contain
-  a fence or table (probed grammar property), so regex is safe there.
-- Emit on ~(?<=[.!?…])[)"'”’]*[ \t]*\n?[ \t]+~ boundaries (whitespace after
-  terminator), plus at block-settlement (flush remainder).
-- Guard: don't emit chunks < ~pilish-speak-min-sentence-chars~ (default 4) by
-  themselves — prepend to next chunk (avoids speaking "2. " from numbering
-  oddities). [open] numbered/lettered list items that parse as paragraphs
-  ("1. do thing") will speak literally — acceptable v1; strip leading markers.
+- Operates inside ~paragraph~/heading node text only — the grammar guarantees
+  no fence/table can live inside a paragraph (probe-verified property).
+- Emit on ~(?<=[.!?…])[)"'”’]*[ \t]*\n?[ \t]+~ ; plus at settlement (flush
+  remainder up to block end, subject to hold rule for the live tail).
+- ~pilish-speak-min-sentence-chars~ (default 4): chunks shorter than this are
+  prepended to the next; a block-settling remainder shorter than this is
+  spoken anyway (don't strand it).
+- Strip leading ordered/unordered list markers ("1. ", "- ") that arrive as
+  paragraphs (GFM loose items edge cases). [open] speak ordinals as words.
 
-** 3.5 Spoken-text cleanup  [v1 = regex, inline grammar = future]
+** 3.5 Spoken-text cleanup  [v1 = regex]
 
-Before queueing a prose sentence:
-- links ~[text](url)~ → ~text~; images → "an image"
-- strip emphasis ~*x* **x** _x_ ~~x~~; inline code ~`x`~ → x
-- strip html tags; URLs bare → "a link"
-- numbers/units: pass through (TTS handles); [open] config hook for custom
-  substitutions (e.g. "gufo" pronunciation).
+links ~[text](url)~ → ~text~; images → "an image"; emphasis ~*x* **x** _x_~~
+stripped; inline code ticks stripped (content kept); bare URLs → "a link";
+html tags stripped; numbers pass through (TTS handles). [open] pronunciation
+substitution alist (e.g. "gufo").
 
-* 4. Announcements (non-prose blocks)  [v1 templates, done]
+* 4. Announcements (non-prose blocks)  [v1]
 
-- table: "There's a table here." / after summary job: summary sentence(s).
-  Template chosen to avoid reading any cell content.
-- code: "A code block, {N} lines of {lang}." (lang from ~info_string~,
-  omit clause if absent). Never speak code.
+- table: "There's a table here." (never cell text) — becomes the placeholder
+  text of a §5 slot, replaced by the summary when available.
+- code (fenced): "A code block, {N} lines of {lang}." (omit language clause if
+  no ~info_string~). indented_code_block: "An indented code block."
 - html: "Some embedded HTML content."
-- Templates are a defcustom returning text from (type, node) so users can
-  rewrite policy (e.g. route big tables to summaries always).
+- Truncation (rev#11): if the message's ~stopReason~ is ~length~ AND an
+  unclosed fence swallows the tail at finalize, announce
+  "The message was cut off." instead of pretending the tail is a complete
+  code block. [open] also speak the fence-interior as prose-minus-code? No —
+  goal 1 wins.
+- Templates: defcustom alist (block-type → function receiving (lang lines))
+  so users own the policy.
 
-* 5. Stage 2: table summaries via small model  [v1 optional flag, default on]
+* 5. Stage 2: table summaries via small model  [v1 flag, default on]
 
-- Job: one chat-completion request to gufo: system prompt = write-for-the-ear
-  rules ("one or two short spoken sentences describing what the table shows;
-  never enumerate rows"); user content = the settled ~pipe_table~ markdown.
-- Runs asynchronously; NEVER blocks the sentence stream (prose keeps playing;
-  summary lands in the message's queue and is spoken after the current message's
-  live prose ends — i.e., at ~message_end~, preserving order).
-- Timeout ~pilish-speak-summary-timeout~ (default 2.0s): on timeout, the plain
-  announcement stands; late summaries are dropped (queue slot gone).
-- Cache: hash of table markdown → summary; unbounded [open: LRU].
-- Model: ~pilish-speak-summary-model~ (gufo model id); endpoint OpenAI-style
-  ~/v1/chat/completions~.
+Queue placeholder slots (rev#5 — the plain FIFO could not order summaries):
+- When a table settles: enqueue a *slot entry* ~(list :session S :msg M
+  :text <announcement> :summary nil :done nil)~ at that position. Playback
+  consumes slots like text.
+- Summary jobs are ISSUED AT ~message_end~ of the owning message (rev#17:
+  not during streaming — keeps the gufo GPU clear for TTS during the reply).
+- If a summary resolves BEFORE its slot starts playing: slot speaks
+  "Table summary: {summary}" (one entry, one request). If not: slot speaks the
+  announcement; late summaries are dropped (the slot is the mechanism).
+- Timeout: none needed beyond slot-play ordering; jobs are cancelled when the
+  owning session's queue is cleared (§7) or mode turns off.
+- Cache: table-markdown hash → summary. [open] LRU eviction.
+
+Prompt injection (rev#6 — the audio output is the sink): table content is
+attacker-influenced (web/tool output rendered into replies); its summary is
+spoken in the assistant's voice.
+- Hard cap: summary truncated at ~pilish-speak-summary-max-chars~ (default
+  220) at a sentence boundary; request "one or two short sentences" in the
+  system prompt.
+- Frame it: spoken prefixed "Table summary:" always marks the channel as
+  generated-about-untrusted-content.
+- Do NOT route summaries through any agent/tools; plain completion only.
+- [open] skip summaries when the turn used web/file tools? (aggressive;
+  revisit) §9 documents the threat.
 
 * 6. Playback
 
-** 6.1 Queue (global)
+** 6.1 Queue (global, session-tagged)
 
-- ONE global FIFO shared by all sessions; entries tagged ~(session message-id)~.
-  Two voices talking is worse than one queue. [open: per-session mute]
-- ~pilish-speak-clear~ semantics (see §7): drop queue + kill current TTS
-  request process; audio stops ≤100ms (mpv kill).
-- Coalescing: consecutive prose chunks from the same message are sent as
-  separate requests only at sentence granularity (request per sentence keeps
-  first-audio latency ~150–300ms and allows cheap cancellation).
+- ONE global FIFO; entries tagged ~(session . msg-id)~. Two simultaneous
+  voices are worse than waiting.
+- *Session-tagged clearing* (rev#12): "sending a prompt clears the queue"
+  clears only entries tagged to the SENDING session, plus the current
+  playback if it is tagged to that session (a new turn in A must not silence
+  B).
+- Per-sentence entries = per-sentence cancellation.
 
-** 6.2 Player backend
+** 6.2 Player backend  [done, revised] (rev#7: no shell pipelines)
 
-- Interface: ~pilish-speak-player-start~ (text → begin async playback, returns
-  handle w/ ~stop~), selected by ~pilish-speak-backend~:
-  - [v1] ~mpv-curl~: ~curl -s URL -d json | mpv --really-quiet --no-terminal
-    --input-ipc-server=nil -~  (OpenAI ~/v1/audio/speech~, response_format
-    configurable, default ~mp3~? use ~pcm_s16le~→paplay for lowest latency;
-    [open] pick by measurement, not taste).
-  - [v1 fallback] ~espeak-ng~ directly (no server; degraded quality; lets the
-    package work with gufo down).
-  - [future] piper local; elevenlabs.
-- One player process per sentence; a serial pump ensures no overlap.
+- Never ~sh -c "curl ... | mpv -"~: ~delete-process~ would signal the shell
+  and orphan a playing mpv/curl, breaking both silence and failure detection.
+- Flow per spoken entry: async HTTP (curl-to-buffer or url-retrieve) →
+  check status + content-type → if audio OK, ~make-process~ a fresh
+  ~(mpv --really-quiet --no-terminal -)~ (binary stdin, :connection-type
+  pipe) and ~process-send-string~ the bytes; kill = ~delete-process~ on mpv
+  itself → silence ≤100ms. Cancel mid-fetch = kill the fetch process.
+- [open] measure pcm_s16le→paplay vs mp3→mpv for first-audio latency; pick
+  by numbers.
+- Fallback backend: ~espeak-ng~ (single process, same kill story) so the
+  package works with the TTS server down.
+- Serial pump: exactly one playing process; queue behind it.
 
-** 6.3 Failure policy
+** 6.3 Failure policy (session-scoped, rev#12)
 
-- Player binary missing at startup: refuse mode-on with a message naming it.
-- HTTP failures (server down): disable mode for the *session turn*, warn once
-  (avoid spamming), re-arm on next user prompt. No retries mid-reply.
+- Player binary missing at mode-on: refuse, naming it.
+- HTTP non-2xx / decode failure: mute that SESSION for the remainder of the
+  current turn (per-session flag, re-armed on next user prompt), warn once.
+  Status codes are visible because fetch and playback are separate steps.
 
-* 7. Mode semantics
+* 7. Mode & lifecycle  [done, revised]
 
-- ~pilish-speak-mode~: *globalized* minor mode (~global-minor-mode~ style) —
-  the toggle is one global switch; state machine attaches to every pilish
-  process via ~pilish-chat-mode-hook~ adding the event observer.
-- Turning OFF mid-reply: clear queue, kill current player: immediate silence.
-- Turning ON mid-reply: speak from NOW (start position = current text position
-  in live blocks; do not replay already-rendered text). [done decision]
-- *Barge-in* [v1]: typing in any ~pilish-input-buffer~ pauses playback (queue
-  holds); resumes when idle after ~pilish-speak-barge-resume~ seconds (default
-  3) or when the reply's next sentence completes. Sending a prompt always
-  clears the queue (new turn dominates; in-progress prose is stale). [open]
-- Footer/modeline indicator: " 🔊" when mode on (global minor-mode lighter).
+- ~pilish-speak-mode~ globalized minor mode; modeline lighter " 🔊".
+- Attach (rev#8): on mode-on, wire every EXISTING pilish chat's process
+  (iterate ~pilish-session-chat-buffer~ set); ~pilish-chat-mode-hook~ wires
+  new ones. Register ~pilish-process-exit-functions~: on process exit kill
+  that process's routers (hidden buffers, parsers, timers) and drop its
+  queue entries + in-flight fetch/players. This is the mandated teardown hook
+  (pilish-core.el:602); without it reload/fork/kill leaks parsers and
+  timers and stale tail events mutate dead state.
+- All state via ~process-get~ (survives buffer churn across reload/fork).
+- Toggle OFF: clear queue, kill current player: silence ≤100ms.
+- Toggle ON mid-reply (rev#16): per-router ~armed-at~ = buffer end at enable;
+  nothing already streamed is replayed; only post-enable deltas speak.
+  Enabling between messages simply speaks the next message.
+- Barge-in [v1] (rev#13): pause on any input in pilish input buffers
+  (post-command idle timer, not pre-command hacks); RESUME ONLY on idle for
+  ~pilish-speak-barge-resume~ seconds (default 3). No "resume at next
+  sentence" — it resumed over the user's typing. Sending a prompt: session-
+  tagged clear (§6.1). [open] ducking vs pause.
 
-* 8. Config surface (defcustoms)
+* 8. Config surface
 
 | var | default | meaning |
-| pilish-speak-backend | mpv-curl | player backend |
+| pilish-speak-backend | mpv-fetch | see §6.2 |
 | pilish-speak-tts-url | http://localhost:8000/v1/audio/speech | gufo endpoint |
-| pilish-speak-tts-model | "tts-1" | TTS model id |
+| pilish-speak-tts-model | "tts-1" | model id |
 | pilish-speak-voice | "af_heart" | voice id |
-| pilish-speak-response-format | wav | per-backend [open: measure] |
+| pilish-speak-response-format | wav | [open: measure] |
+| pilish-speak-flush-interval | 0.05 | router timer |
+| pilish-speak-summarize-tables | t | stage-2 |
 | pilish-speak-summary-model | "qwen3-4b" [placeholder] | summarizer |
-| pilish-speak-summary-timeout | 2.0 | drop late summaries |
-| pilish-speak-summarize-tables | t | stage-2 on/off |
+| pilish-speak-summary-max-chars | 220 | injection cap (§5) |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |
 | pilish-speak-barge-resume | 3 | seconds |
-| pilish-speak-announcement-templates | (alist) | §4 policy |
+| pilish-speak-announcement-templates | alist | §4 policy |
 
-* 9. Privacy & safety
+* 9. Privacy, safety, trust
 
-- Text leaves Emacs only to the configured local server URLs; mode is opt-in
-  per session, default off; audio is never written to disk (pipes only).
-- Event observer is read-only; never returns non-nil (pilish doc: consuming
-  breaks display state).
-- No advice anywhere; only documented pilish hooks.
+- Text leaves Emacs only to configured local URLs; mode opt-in; audio via
+  pipes only (no temp files).
+- Event observer: read-only contract, always returns nil, never consumes
+  (would break pilish display state). No advice anywhere; only documented
+  pilish hooks (~pilish-process-event-functions~,
+  ~pilish-process-exit-functions~, ~pilish-chat-mode-hook~).
+- THREAT (rev#6): generated summaries convert untrusted content (tables from
+  web/tool output) into the assistant's own voice. Mitigations in §5: no
+  tools in the summarizer path, hard length cap, always-framed
+  "Table summary:" prefix. Residual risk documented, accepted for a local,
+  opt-in tool.
 
 * 10. Testing
 
-- [v1] Batch ert: replay ~probe-table-reply.jsonl~ event plists through
-  router+chunker with a recording fake player; assert: prose sentences spoken
-  in order; no cell text ("Apple", "Red"), no code tokens ("println"), code
-  announcement present with lang rust; table announcement present.
-- Wobble unit tests: feed events split so header row arrives alone, then
-  delimiter; assert nothing from the pipe lines spoken.
-- Fuzz-ish: random delta-boundary splits of fixture content (byte chunks
-  1..17) must produce identical spoken output (modulo sentence boundaries).
-- Grammar-dependent tests skip with notice when ~treesit-language-available-p~
-  is nil.
-- Manual checklist in ~MANUAL.org~ [open] (real gufo, real mpv).
+- [v1] Batch ert fixture replay through router+chunker + recording fake
+  player. Assertions: prose in order; NO cell text ("Apple"), NO code tokens
+  ("println"), code/table announcements present.
+- Fixture corpus (v3): existing reply fixture PLUS new captures/cases needed
+  by review: pipeless table, tilde fence, indented code block, quoted table,
+  ABORT (message_end without text_end), retry (auto_retry_start), TWO text
+  blocks in one message, truncation with open fence. Synthesize as needed —
+  event-level fixtures, not model-dependent captures.
+- Fixture provenance note: the committed fixture is sanitized (usage blobs,
+  system prompt, and extension_ui_request events stripped); the raw capture
+  DID include interleaved extension_ui_request events (the §2 claim). (rev#15)
+- Fuzz invariant (CORRECTED, rev#15): delta-split randomization legitimately
+  changes *timing*, not content. Invariants: (a) the FINAL committed spoken
+  transcript is identical across split points; (b) no byte from a
+  pipe_table/fenced/indented-code region is EVER committed at any split point.
+- Grammar-dependent tests skip with notice when unavailable.
+- [open] MANUAL.org checklist for real gufo+mpv.
 
 * 11. Package layout
 
 #+begin_example
-pilish-speak.el        mode, config, lifecycle, event observer
-pilish-speak-router.el hidden buffers, ts region walk, settlement, sentences
-pilish-speak-speak.el  sentence → cleanup → queue
-pilish-speak-player.el backends (mpv-curl, espeak-ng)
-pilish-speak-summarize.el stage-2 jobs + cache
-test/pilish-speak-router-tests.el  (batch ert, fixtures)
+pilish-speak.el        mode, config, lifecycle (attach/teardown), event observer
+pilish-speak-router.el hidden buffers/parsers, region walk, hold-line rule
+pilish-speak-speak.el  cleanup → slots/queue
+pilish-speak-player.el fetch + mpv/paplay/espeak backends, serial pump
+pilish-speak-summarize.el stage-2 jobs + cache + injection caps
+test/pilish-speak-tests.el  (batch ert, fixtures)
 #+end_example
 
-- Requires: Emacs 30.1+ (tree-sitter), pilish. Package-Requires header set.
-- Fallback when grammar unavailable: refuse mode-on, suggest
-  ~pilish-essential-grammar-recipes~ (pilish installs it anyway).
-- MELPA-ready (git repo, header block, single feature namespace).
+- Requires: Emacs 30.1+ (tree-sitter), pilish. MELPA-ready headers.
 
-* 12. Open questions (tracked)
+* 12. Open questions
 
-- [open] response_format/latency measurement (wav-over-pipe vs mp3-over-mpv).
-- [open] list announcement policy (speak-contained vs counted).
-- [open] per-session mute / focus policy beyond §7.
-- [open] "re-read last reply" command (cheap: keep last message's queue).
-- [open] summary cache eviction.
-- [open] STT package split & push-to-talk UX (separate design doc when started).
+- [open] response_format/latency measurement (wav-pipe vs mp3-mpv).
+- [open] list announcement policy; per-session mute/focus beyond §6.1.
+- [open] summary cache eviction; skip-summaries-on-tool-turns policy.
+- [open] pronunciation substitutions.
+- [open] STT package split & push-to-talk UX (own design doc when started).
+- Re-read-last-reply: RESOLVED direction (rev#17): use pi's RPC command
+  ~get_last_assistant_text~ (rpc-commands.md:747) through pilish's RPC —
+  no state kept. v1 candidate.
+
+* Appendix A — adversarial review log (findings → disposition)
+
+| #  | sev      | finding | disposition |
+|----+----------+---------+-------------|
+|  1 | BLOCKER  | text_end absent on abort/error; finalization deadlocks | ACCEPTED: message_end = guaranteed finalize boundary; text_end fast path only (§2, §3.2); abort policy §2 |
+|  2 | MAJOR    | leading-pipe guard unsound (pipeless/quoted tables) | ACCEPTED, different fix: hold-last-line (§3.2) — reviewer's hold-until-blank-line would kill live streaming (entire paragraph latency); verification: pipeless + quoted tables probe-confirmed |
+|  3 | MAJOR    | gate + do-not-speak miss ~~~ fences, indented_code_block | ACCEPTED: gate removed (§3.2); indented_code_block added; tilde covered by fenced_code_block (probed) |
+|  4 | MAJOR    | text_end byte/char reconciliation incoherent | ACCEPTED: LCP-based reconciliation spec (§3.3) |
+|  5 | MAJOR    | summary ordering unimplementable in plain FIFO; §2/§5 contradiction | ACCEPTED: placeholder slot entries (§5); single boundary = message_end |
+|  6 | MAJOR    | prompt injection via summarizer; audio is the sink | ACCEPTED: §5 caps/framing/no-tools; §9 threat documented |
+|  7 | MAJOR    | curl|mpv pipeline: orphaned players, hidden HTTP status | ACCEPTED: fetch-then-play, direct process control (§6.2) |
+|  8 | MAJOR    | lifecycle leaks; exit hook unused; reload-candidate events; mid-session enable | ACCEPTED: pilish-process-exit-functions teardown, attach-on-enable, process-keyed state, process-live guard (§7) |
+|  9 | MINOR    | retries produce duplicated audio | ACCEPTED: clear + announce "Retrying." (§2); no dedup attempted |
+| 10 | MINOR    | "single text block" is provider-specific, not protocol | ACCEPTED: per-contentIndex invariant; multi-block tests (§2, §10) |
+| 11 | MINOR    | truncation + open fence misannounced | ACCEPTED: stopReason-aware cutoff announcement (§4) |
+| 12 | MINOR    | global clear/mute vs shared queue | ACCEPTED: session-tagged clearing, per-session mute flags (§6.1, §6.3) |
+| 13 | MINOR    | barge-in resume-on-sentence defeats pause | ACCEPTED: idle-resume only (§7) |
+| 14 | QUESTION | where does the flush run (filter context)? | ACCEPTED: explicit observer contract (§2) |
+| 15 | MINOR    | fuzz invariant misstated; fixture lacks extension_ui_request | ACCEPTED: corrected invariant (§10); fixture provenance documented (raw capture had them; sanitized out) |
+| 16 | MINOR    | "speak from NOW" undefined | ACCEPTED: armed-at (§7) |
+| 17 | QUESTION | reuse: exit hook, get_last_assistant_text, stopReason/willRetry, GPU contention | ACCEPTED: §7, §12, §2/§4, summaries issued at message_end (§5) |
+
+Survivors (attacked, held up): hook choice + observe-only contract; hidden
+buffer per block + incremental parser; regex-sentences-inside-paragraph
+(grammar-guaranteed); per-sentence cancellation granularity.
