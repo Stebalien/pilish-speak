@@ -292,9 +292,9 @@ spoken in the assistant's voice.
 
 | var | default | meaning |
 | pilish-speak-backend | mpv-fetch | see §6.2 |
-| pilish-speak-tts-url | http://localhost:8000/v1/audio/speech | gufo endpoint |
-| pilish-speak-tts-model | "tts-1" | model id |
-| pilish-speak-voice | "af_heart" | voice id |
+| pilish-speak-tts-url | http://localhost:8000/v1/audio/speech | OpenAI-compatible endpoint |
+| pilish-speak-tts-model | "qwen3-tts" | model id |
+| pilish-speak-voice | "ryan" | baked-in speaker |
 | pilish-speak-response-format | wav | [open: measure] |
 | pilish-speak-flush-interval | 0.05 | router timer |
 | pilish-speak-table-description | structural | nil \| structural \| model |

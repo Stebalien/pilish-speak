@@ -25,16 +25,24 @@
   :group 'pilish-speak-player)
 
 (defcustom pilish-speak-tts-url "http://localhost:8000/v1/audio/speech"
-  "OpenAI-compatible speech endpoint."
+  "OpenAI-compatible \=/v1/audio/speech endpoint (e.g. llama-swap)."
   :type 'string :group 'pilish-speak-player)
 
-(defcustom pilish-speak-tts-model "tts-1"
-  "Model id for the speech endpoint."
+(defcustom pilish-speak-tts-model "qwen3-tts"
+  "Model id for the speech endpoint.
+llama-swap routes on this; see `pilish-speak-voice' for speakers."
   :type 'string :group 'pilish-speak-player)
 
-(defcustom pilish-speak-voice "af_heart"
-  "Voice id for the speech endpoint."
+(defcustom pilish-speak-voice "ryan"
+  "Speaker for the speech endpoint.
+Qwen3-TTS CustomVoice speakers are baked into the checkpoint; the
+server rejects requests without a valid voice."
   :type 'string :group 'pilish-speak-player)
+
+(defcustom pilish-speak-tts-timeout 120
+  "Seconds to wait for a speech response.
+Cold llama-swap swaps can push first-audio latency well past 30s."
+  :type 'number :group 'pilish-speak-player)
 
 (defcustom pilish-speak-response-format "wav"
   "Response audio format requested from the endpoint."
@@ -95,8 +103,14 @@ DONE is always called exactly once unless playback was stopped."
              :buffer buf
              :coding 'binary
              :noquery t
+             ;; Default process-connection-type is a pty; audio bytes
+             ;; must not pass through tty conversion.
+             :connection-type 'pipe
              :command (list "curl" "--silent" "--show-error" "--fail"
-                            "--max-time" "30" pilish-speak-tts-url
+                            "--max-time"
+                            (number-to-string
+                             (or pilish-speak-tts-timeout 120))
+                            pilish-speak-tts-url
                             "--header" "Content-Type: application/json"
                             "--data" body)
              :sentinel
@@ -122,8 +136,10 @@ DONE is always called exactly once unless playback was stopped."
              :connection-type 'pipe
              :command (list "mpv" "--really-quiet" "--no-terminal" "-")
              :sentinel
-             (lambda (_proc _event)
-               (pilish-speak-player--finish done nil))))
+             (lambda (proc _event)
+               ;; Sentinels fire on start too; only exit completes.
+               (when (eq (process-status proc) 'exit)
+                 (pilish-speak-player--finish done nil)))))
       (process-send-string pilish-speak-player--player audio)
       (process-send-eof pilish-speak-player--player))))
 

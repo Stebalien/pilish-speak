@@ -9,8 +9,46 @@ server.
 *Design:* see [[file:DESIGN.org]] — complete, evidence-backed (live RPC-event
 probes against pilish; probe fixture in ~test/fixtures/~).
 
-Status: design complete; implementation next (see DESIGN.org §11 layout, §12
-open questions).
+Status: implemented and tested (ert suite + live-fixture replay); wired against
+llama-swap serving Qwen3-TTS.
+
+* Requirements
+
+- Emacs 30+ with tree-sitter and the =markdown= / =markdown-inline= grammars
+  (set ~treesit-extra-load-path~ if the grammars are not on the default dir).
+- ~pilish~ (loads the Pi RPC session; this package hooks
+  ~pilish-process-event-functions~).
+- ~curl~ and ~mpv~ for the default backend; ~espeak-ng~ as the offline
+  fallback (~pilish-speak-backend~).
+
+* Install & use
+
+#+begin_src elisp
+(add-to-list 'load-path "/path/to/pilish-speak")
+(require 'pilish-speak)
+;; Point the player at your OpenAI-compatible TTS server, e.g. llama-swap
+;; serving Qwen3-TTS:
+;;   (setq pilish-speak-tts-url "http://your-server:8000/v1/audio/speech"
+;;         pilish-speak-tts-model "qwen3-tts"
+;;         pilish-speak-voice "ryan")
+(pilish-speak-mode 1)
+#+end_src
+
+~pilish-speak-mode~ is global and persistent: turn it on once and every
+assistant reply in every pilish session is spoken until you turn it off.
+Typing into the chat buffer pauses playback (barge-in); speech resumes after
+~pilish-speak-barge-resume~ seconds of quiet.
+
+Note: Qwen3-TTS requires a ~voice~ speaker (baked into the checkpoint) and
+rejects any ~speed~ other than 1.0.
+
+* Tests
+
+#+begin_src sh
+PILISH_SPEAK_TS_DIR=/path/to/dir/with/libtree-sitter-markdown.so \
+emacs -Q --batch -L . -l test/pilish-speak-tests.el \
+      -f ert-run-tests-batch-and-exit
+#+end_src
 
 * License
 
