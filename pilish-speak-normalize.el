@@ -229,7 +229,7 @@ reasoning doubles latency and burns the token budget."
                             (thinking . (:type "disabled"))
                             (stream . t)
                             (temperature . 0)
-                            (max_tokens . 4096)))
+                            (max_tokens . 4096))))
           :filter
           (lambda (_ text)
             (setcdr state (concat (cdr state) text))
@@ -258,7 +258,7 @@ reasoning doubles latency and burns the token budget."
                    (lambda (chunk)
                      (setcar state t)
                      (funcall on-chunk chunk))))
-                (funcall on-done (and (car state) t)))))))))
+                (funcall on-done (and (car state) t))))))))
     (push (list proc session) pilish-speak-normalize--processes)
     proc))
 
