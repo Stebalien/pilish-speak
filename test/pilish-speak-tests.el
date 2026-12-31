@@ -44,6 +44,8 @@
   (push text pilish-speak-tests--heard)
   (funcall done nil))
 
+(defvar pilish--process) ;; pilish internal; declared, not required.
+
 (defmacro pilish-speak-tests--with-pipeline (&rest body)
   "Run BODY with a hermetic speak pipeline (fake player, fresh state)."
   (declare (indent 0))
@@ -346,6 +348,28 @@
           (delete-process proc))))
     ;; All final transcripts agree.
     (should (= 1 (length (delete-dups transcripts))))))
+
+(ert-deftest pilish-speak-per-chat-mute ()
+  "A chat buffer with pilish-speak-chat-enabled nil is never spoken;
+re-enabling (and a chat-less process) still speaks."
+  (pilish-speak-tests--with-pipeline
+    (let ((proc (pilish-speak-tests--proc "chatmute"))
+          (chat (generate-new-buffer " *chatmute*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer chat
+              (setq-local pilish--process proc))
+            (with-current-buffer chat
+              (setq-local pilish-speak-chat-enabled nil))
+            (pilish-speak-tests--stream proc "Silent words.")
+            (should (string-empty-p (pilish-speak-tests--heard)))
+            ;; Cached lookup must see the flip back on.
+            (with-current-buffer chat
+              (setq-local pilish-speak-chat-enabled t))
+            (pilish-speak-tests--stream proc "Heard words.")
+            (should (string-search "Heard words." (pilish-speak-tests--heard))))
+        (kill-buffer chat)
+        (delete-process proc)))))
 
 (ert-deftest pilish-speak-settled-not-aborted-keeps-queue ()
   "agent_settled with JSON false must not clear the queue.
