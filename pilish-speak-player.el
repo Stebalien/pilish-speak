@@ -114,8 +114,8 @@ narration.  Ignored by the espeak backend."
 
 (defun pilish-speak-player-stop ()
   "Kill any fetch/player process: immediate silence.
-Prefetched audio survives: barge-in pause should not force a refetch
-on resume.  Use `pilish-speak-player-discard' to drop it."
+Prefetched audio survives a stop; use `pilish-speak-player-discard'
+to drop it."
   (dolist (p (list pilish-speak-player--fetch pilish-speak-player--player))
     (when (and p (process-live-p p)) (delete-process p)))
   (setq pilish-speak-player--fetch nil
@@ -243,17 +243,39 @@ from its buffer, an in-flight one is adopted and piped live."
             (list (cons 'instructions
                         pilish-speak-tts-instructions)))))))
 
+(defun pilish-speak-player--fetch-error (proc)
+  "Human-readable failure for fetch PROC, including its stderr line."
+  (format "TTS fetch failed (%s %d)%s"
+          (if (eq (process-status proc) 'signal) "killed by signal"
+            "curl")
+          (ignore-errors (process-exit-status proc))
+          (let ((errbuf (process-get proc 'pilish-speak-stderr)))
+            (if (and errbuf (buffer-live-p errbuf) (> (buffer-size errbuf) 0))
+                (concat ": " (with-current-buffer errbuf
+                               (string-trim (buffer-string))))
+              ""))))
+
+(defun pilish-speak-player--kill-stderr (proc)
+  (let ((errbuf (process-get proc 'pilish-speak-stderr)))
+    (when (and errbuf (buffer-live-p errbuf)) (kill-buffer errbuf))))
+
 (defun pilish-speak-player--start-fetch (text buf)
-  "curl TEXT's audio into BUF (binary, pipe).  Return the process."
-  (make-process
-   :name "pilish-speak-fetch"
-   :buffer buf
-   :coding 'binary
-   :noquery t
-   ;; Default process-connection-type is a pty; audio bytes
-   ;; must not pass through tty conversion.
-   :connection-type 'pipe
-   :command (pilish-speak-player--curl-command text)))
+  "curl TEXT's audio into BUF (binary, pipe).  Return the process.
+stderr goes to its own buffer: merged, curl warnings would ride into
+mpv's stdin as corrupt audio bytes."
+  (let ((errbuf (generate-new-buffer " *pilish-speak-curl-stderr*")))
+    (let ((proc (make-process
+                 :name "pilish-speak-fetch"
+                 :buffer buf
+                 :stderr errbuf
+                 :coding 'binary
+                 :noquery t
+                 ;; Default process-connection-type is a pty; audio
+                 ;; bytes must not pass through tty conversion.
+                 :connection-type 'pipe
+                 :command (pilish-speak-player--curl-command text))))
+      (process-put proc 'pilish-speak-stderr errbuf)
+      proc)))
 
 (defun pilish-speak-player--mpv (text done)
   "Play TEXT: stream into mpv live, or fetch-then-play when not streaming."
@@ -271,15 +293,18 @@ from its buffer, an in-flight one is adopted and piped live."
              (if (and (eq (process-status proc) 'exit)
                       (zerop (process-exit-status proc)))
                  (pilish-speak-player--mpv-play buf done)
-               (pilish-speak-player--finish
-                done (format "TTS fetch failed (curl %d)"
-                             (process-exit-status proc)))))))))))
+               (prog1 (pilish-speak-player--finish
+                       done (pilish-speak-player--fetch-error proc))
+                 (pilish-speak-player--kill-stderr proc))))))))))
 
 (defun pilish-speak-player--play-from (buf fetch done)
   "Stream WAV from BUF plus live FETCH into mpv as bytes arrive.
 FETCH may be nil for an already-fetched buffer.  mpv demuxes the
 growing pipe (WAV header first, unknown size is fine) and its exit
-calls DONE; a failed fetch kills mpv and reports."
+calls DONE; a failed fetch kills mpv and reports.  FETCH's exit must
+reach us exactly once: an exit event consumed before the sentinel was
+attached (adoption race) would otherwise leave mpv waiting for an EOF
+nobody will send, holding the queue slot until the reply ends."
   (if (not (buffer-live-p buf))
       (pilish-speak-player--finish done "fetch buffer gone")
     (let ((mpv (make-process
@@ -310,21 +335,29 @@ calls DONE; a failed fetch kills mpv and reports."
          (lambda (_proc data)
            (when (process-live-p mpv)
              (process-send-string mpv data))))
-        (set-process-sentinel
-         fetch
-         (lambda (proc _event)
-           (when (and (memq (process-status proc) '(exit signal))
-                      (eq proc pilish-speak-player--fetch))
-             (setq pilish-speak-player--fetch nil)
-             (if (and (eq (process-status proc) 'exit)
-                      (zerop (process-exit-status proc)))
-                 (when (process-live-p mpv)
-                   (process-send-eof mpv))
-               (let ((err (format "TTS fetch failed (curl %d)"
-                                  (process-exit-status proc))))
-                 (setq pilish-speak-player--player nil)
-                 (when (process-live-p mpv) (delete-process mpv))
-                 (pilish-speak-player--finish done err))))))))))
+        (let ((fetch-finished
+               (lambda (proc)
+                 (when (eq proc pilish-speak-player--fetch)
+                   (setq pilish-speak-player--fetch nil)
+                   (if (and (eq (process-status proc) 'exit)
+                            (zerop (ignore-errors (process-exit-status proc))))
+                       (when (process-live-p mpv)
+                         (process-send-eof mpv))
+                     (let ((err (pilish-speak-player--fetch-error proc)))
+                       (setq pilish-speak-player--player nil)
+                       (when (process-live-p mpv) (delete-process mpv))
+                       (pilish-speak-player--finish done err)))
+                   (pilish-speak-player--kill-stderr proc)))))
+          (set-process-sentinel
+           fetch
+           (lambda (proc _event)
+             (when (memq (process-status proc) '(exit signal))
+               (funcall fetch-finished proc))))
+          ;; The exit event may have been delivered before the sentinel
+          ;; existed (prefetch finished between check and attach).  The
+          ;; inline path nils --fetch first, so a later sentinel is inert.
+          (unless (process-live-p fetch)
+            (funcall fetch-finished fetch)))))))
 
 (defun pilish-speak-player--await-and-play (fetch done)
   "Non-streaming adoption: play FETCH's whole buffer once complete."
@@ -338,9 +371,9 @@ calls DONE; a failed fetch kills mpv and reports."
          (if (and (eq (process-status proc) 'exit)
                   (zerop (process-exit-status proc)))
              (pilish-speak-player--mpv-play buf done)
-           (pilish-speak-player--finish
-            done (format "TTS fetch failed (curl %d)"
-                         (process-exit-status proc)))))))))
+           (prog1 (pilish-speak-player--finish
+                   done (pilish-speak-player--fetch-error proc))
+             (pilish-speak-player--kill-stderr proc))))))))
 
 (defun pilish-speak-player--mpv-play (buf done)
   "Stream fetched audio in BUF into a new mpv process."

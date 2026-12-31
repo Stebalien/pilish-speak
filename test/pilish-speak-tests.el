@@ -508,5 +508,32 @@ wait for one (regression: wedged slot silenced all later speech)."
       (when lost-done (funcall lost-done nil))
       (should (equal "Second." (plist-get pilish-speak--playing :text))))))
 
+
+(ert-deftest pilish-speak-play-from-dead-fetch-gets-eof ()
+  "Adoption race: FETCH exited before play-from attached its sentinel
+must still EOF the player.  Without the inline status check, mpv waits
+forever for data, holding the queue slot until the reply's final clear
+(observed as ~60s of silence with six entries queued behind)."
+  (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
+             (lambda () (list (executable-find "cat") "-"))))
+    (let ((done-val 'unset)
+          (pilish-speak-player--player nil)
+          (pilish-speak-player--fetch nil)
+          (buf (generate-new-buffer " *t-dead-fetch*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer buf (insert "RIFF\0\0\0\0WAVEfmt "))
+            (let ((fetch (make-process :name "dead-fetch" :noquery t
+                                       :command (list (executable-find "true")))))
+              (while (process-live-p fetch) (accept-process-output nil 0.05))
+              (pilish-speak-player--play-from
+               buf fetch
+               (lambda (&optional e) (setq done-val e)))
+              (let ((deadline (+ (float-time) 5)))
+                (while (and (eq done-val 'unset) (< (float-time) deadline))
+                  (accept-process-output nil 0.05))
+                (should (eq done-val nil)))))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
 (provide 'pilish-speak-tests)
 ;;; pilish-speak-tests.el ends here

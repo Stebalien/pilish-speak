@@ -66,6 +66,9 @@
 
 (defvar pilish-speak--flush-timer nil)
 
+(defvar pilish-speak--session-counter 0
+  "Counter minting unique session tags.")
+
 (defun pilish-speak--session (proc)
   "Unique session identity for PROC, minted once per process object.
 Process names collide and get reused: pilish renames processes on
@@ -78,9 +81,6 @@ speech when a second pilish session closed)."
                                (1+ pilish-speak--session-counter)))))
         (process-put proc 'pilish-speak-session tag)
         tag)))
-
-(defvar pilish-speak--session-counter 0
-  "Counter minting unique session tags.")
 
 ;;;; Router plumbing.
 
@@ -281,12 +281,14 @@ hooks stay installed while any buffer enables the mode."
       (pilish-speak--teardown-all))))
 
 ;;;###autoload
+(defun pilish-speak--enable-in-chat ()
+  "Enable `pilish-speak-mode' in pilish chat buffers only."
+  (when (derived-mode-p 'pilish-chat-mode)
+    (pilish-speak-mode 1)))
+
 (define-globalized-minor-mode global-pilish-speak-mode
   pilish-speak-mode
-  (lambda ()
-    "Enable speech, but only in pilish chats (lighter stays clean)."
-    (when (derived-mode-p 'pilish-chat-mode)
-      (pilish-speak-mode 1)))
+  pilish-speak--enable-in-chat
   :group 'pilish-speak)
 
 (defun pilish-speak--turn-on ()
