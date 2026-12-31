@@ -433,6 +433,15 @@ Elisp; the observer once muted every reply tail this way."
                 (should-not (member "Tail sentence." (funcall texts))))))
         (delete-process proc)))))
 
+(ert-deftest pilish-speak-provider-endpoint-derivation ()
+  "Endpoints are the provider URL plus one path, single-slashed."
+  (let ((pilish-speak-provider-url "http://host:1/v1"))
+    (should (equal (pilish-speak-provider-endpoint "audio/speech")
+                   "http://host:1/v1/audio/speech")))
+  (let ((pilish-speak-provider-url "http://host:1/v1/"))
+    (should (equal (pilish-speak-provider-endpoint "chat/completions")
+                   "http://host:1/v1/chat/completions"))))
+
 (ert-deftest pilish-speak-curl-command-seed-param ()
   "Seed rides only when configured."
   (let ((pilish-speak-tts-seed 42))

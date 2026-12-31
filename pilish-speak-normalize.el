@@ -18,7 +18,7 @@
 (require 'cl-lib)
 (require 'json)
 
-(defvar pilish-speak-tts-url)
+(require 'pilish-speak-player)
 
 (defgroup pilish-speak-normalize nil
   "Read-aloud rewriting before TTS."
@@ -121,16 +121,6 @@ ON-DONE is skipped if the session is cleared before release."
                      (funcall (nth 2 req) out)
                      (pilish-speak-normalize--pump))))))))
 
-(defun pilish-speak-normalize--chat-url ()
-  "Chat-completions URL derived from the TTS endpoint."
-  (let ((base (if (string-suffix-p "/audio/speech" pilish-speak-tts-url)
-                  (substring pilish-speak-tts-url 0
-                             (- (length pilish-speak-tts-url)
-                                (length "/audio/speech")))
-                (file-name-directory (directory-file-name
-                                      pilish-speak-tts-url)))))
-    (concat (file-name-as-directory base) "chat/completions")))
-
 (defun pilish-speak-normalize-llm (text on-done)
   "LLM rewrite of TEXT via the chat endpoint; ON-DONE gets the result.
 On any failure ON-DONE gets TEXT unchanged: rewriting must never
@@ -143,7 +133,7 @@ silence speech."
      :command (list "curl" "--silent" "--show-error" "--fail"
                     "--max-time"
                     (number-to-string pilish-speak-normalize-timeout)
-                    (pilish-speak-normalize--chat-url)
+                    (pilish-speak-provider-endpoint "chat/completions")
                     "--header" "Content-Type: application/json"
                     "--data"
                     (json-encode

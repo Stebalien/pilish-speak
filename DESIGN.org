@@ -304,17 +304,17 @@ Implemented surface (everything else in this document is design, not
 config):
 
 | var | default | meaning |
-| pilish-speak-tts-url | http://localhost:8000/v1/audio/speech | OpenAI-compatible endpoint |
+| pilish-speak-provider-url | http://localhost:8000/v1 | OpenAI-compatible server root; audio/speech and chat/completions derived |
 | pilish-speak-tts-model | "qwen3-tts" | model id |
 | pilish-speak-voice | "ryan" | baked-in speaker |
 | pilish-speak-tts-seed | nil | fixed seed => steady prosody |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
 | pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
-| pilish-speak-min-sentence-chars | 4 | chunk guard |
+(internal: sentence cuts shorter than 4 chars are extended; not a knob)
 | pilish-speak-normalize-function | nil | read-aloud rewriter, e.g. `pilish-speak-normalize-llm' |
 | pilish-speak-normalize-model | "qwen3_8-flash-next" | rewriter chat model |
-| pilish-speak-normalize-timeout | 15 | seconds; original is spoken on timeout |
+| pilish-speak-normalize-timeout | 20 | seconds; original is spoken on timeout |
 
 * 9. Privacy, safety, trust
 

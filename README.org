@@ -27,7 +27,7 @@ llama-swap serving Qwen3-TTS.
 (require 'pilish-speak)
 ;; Point the player at your OpenAI-compatible TTS server, e.g. llama-swap
 ;; serving Qwen3-TTS:
-;;   (setq pilish-speak-tts-url "http://your-server:8000/v1/audio/speech"
+;;   (setq pilish-speak-provider-url "http://your-server:8000/v1"
 ;;         pilish-speak-tts-model "qwen3-tts"
 ;;         pilish-speak-voice "ryan")
 (global-pilish-speak-mode 1)

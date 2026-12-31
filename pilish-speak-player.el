@@ -19,9 +19,16 @@
   "Playback backends for pilish-speak."
   :group 'pilish-speak)
 
-(defcustom pilish-speak-tts-url "http://localhost:8000/v1/audio/speech"
-  "OpenAI-compatible TTS endpoint, e.g. llama-swap."
+(defcustom pilish-speak-provider-url "http://localhost:8000/v1"
+  "OpenAI-compatible inference server, e.g. llama-swap or gufo.
+Endpoints are derived by appending to this URL: `audio/speech' for
+TTS, `chat/completions' for read-aloud rewriting.  Set to the
+server's root, not a full endpoint path."
   :type 'string :group 'pilish-speak-player)
+
+(defun pilish-speak-provider-endpoint (path)
+  "Append PATH to `pilish-speak-provider-url' with one slash between."
+  (concat (file-name-as-directory pilish-speak-provider-url) path))
 
 (defcustom pilish-speak-tts-model "qwen3-tts"
   "Model id for the speech endpoint.
@@ -186,7 +193,7 @@ early exits; diagnostics go to the stderr buffer instead."
   "curl argv requesting TEXT as speech from the endpoint."
   (list "curl" "--silent" "--show-error" "--fail"
         "--max-time" "120"
-        pilish-speak-tts-url
+        (pilish-speak-provider-endpoint "audio/speech")
         "--header" "Content-Type: application/json"
         "--data"
         (json-encode
