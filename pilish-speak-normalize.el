@@ -157,6 +157,7 @@ silence speech.  REQ is unused by this implementation."
                          (zerop (ignore-errors (process-exit-status proc)))
                          (with-current-buffer buf
                            (ignore-errors
+                            (goto-char (point-min))
                             (let* ((resp (json-read))
                                    ;; JSON arrays parse as vectors.
                                    (choices (cdr (assq 'choices resp)))
