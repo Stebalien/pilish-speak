@@ -39,20 +39,10 @@ Qwen3-TTS CustomVoice speakers are baked into the checkpoint; the
 server rejects requests without a valid voice."
   :type 'string :group 'pilish-speak-player)
 
-(defcustom pilish-speak-tts-temperature nil
-  "Sampling temperature for the speech endpoint, or nil for server default.
-Lower (e.g. 0.4-0.6) means flatter, less dramatic delivery; the
-prosody sub-model follows via `subtalker_temperature'.  Keep nil unless
-your backend is known to like it: some variants reject non-1.0 values,
-and qwen3-tts-base measured over 60s per sentence (vs under 2s) at 0.1."
-  :type '(choice (const :tag "server default" nil) number)
-  :group 'pilish-speak-player)
-
 (defcustom pilish-speak-tts-seed nil
   "Fixed generation seed for the speech endpoint, or nil to vary.
 The endpoint honors the seed (verified: same seed, same bytes), so a
-fixed value makes prosody consistent across sentences.  Combine with
-a lowered temperature for a calmer, steadier voice."
+fixed value makes prosody consistent across sentences."
   :type '(choice (const :tag "random per request" nil) natural)
   :group 'pilish-speak-player)
 
@@ -233,10 +223,6 @@ from its buffer, an in-flight one is adopted and piped live."
              ,(or pilish-speak-response-format "wav"))
             ,@(when pilish-speak-stream-audio
                 '((stream_format . "audio"))))
-          (when pilish-speak-tts-temperature
-            (list (cons 'temperature pilish-speak-tts-temperature)
-                  (cons 'subtalker_temperature
-                        pilish-speak-tts-temperature)))
           (when pilish-speak-tts-seed
             (list (cons 'seed pilish-speak-tts-seed)))
           (when pilish-speak-tts-instructions

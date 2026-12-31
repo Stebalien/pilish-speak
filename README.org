@@ -44,11 +44,8 @@ speech immediately).
 ** Delivery style
 
 Every sentence is a separate generation, so prosody varies per sentence
-by default.  Two knobs tame it; a fixed ~seed~ is honored by gufo
-(verified byte-identical output); ~temperature~ (sent to both the main and
-prosody "subtalker" samplers) is best left nil — some variants stall for
-minutes on non-default values, so set it only if your backend is known
-to handle it:
+by default.  A fixed ~seed~ tames it; gufo honors the seed (verified
+byte-identical output):
 
 #+begin_src elisp
 (setq pilish-speak-tts-seed 42)         ; steady prosody across sentences
