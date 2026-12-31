@@ -347,6 +347,31 @@
     ;; All final transcripts agree.
     (should (= 1 (length (delete-dups transcripts))))))
 
+(ert-deftest pilish-speak-settled-not-aborted-keeps-queue ()
+  "agent_settled with JSON false must not clear the queue.
+json-parse-string decodes false as the keyword :false, truthy in
+Elisp; the observer once muted every reply tail this way."
+  (pilish-speak-tests--with-pipeline
+    (let ((proc (pilish-speak-tests--proc "ps-settled")))
+      (unwind-protect
+          (progn
+            ;; Blocking player: queued entries stay in the queue.
+            (setq pilish-speak-player-start-function (lambda (_ done) nil))
+            (let ((session (pilish-speak--session proc)))
+              (pilish-speak--enqueue session "First.")
+              (pilish-speak--enqueue session "Tail sentence.")
+              (let ((texts (lambda ()
+                             (mapcar (lambda (e) (plist-get e :text))
+                                     pilish-speak-queue))))
+                (pilish-speak--observer
+                 proc (list :type "agent_settled" :aborted :false))
+                (should (member "Tail sentence." (funcall texts)))
+                ;; A real abort (JSON true) must still clear.
+                (pilish-speak--observer
+                 proc (list :type "agent_settled" :aborted t))
+                (should-not (member "Tail sentence." (funcall texts))))))
+        (delete-process proc)))))
+
 (ert-deftest pilish-speak-session-tag-survives-name-reuse ()
   "A process reusing a dead session's name must not inherit its queue.
 Session identity is per process object; deriving it from the process

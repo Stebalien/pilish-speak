@@ -167,7 +167,9 @@ speech when a second pilish session closed)."
              (pilish-speak--enqueue (pilish-speak--session proc)
                                     "Retrying.")))
           ("agent_settled"
-           (when (plist-get event :aborted)
+           ;; JSON false arrives as :false, which is TRUTHY in Elisp;
+           ;; only an explicit t means the reply was aborted.
+           (when (eq t (plist-get event :aborted))
              (pilish-speak-clear (pilish-speak--session proc))))))
     ;; Observer errors must never break pilish's display path.
     (error (display-warning 'pilish-speak
