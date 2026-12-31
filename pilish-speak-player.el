@@ -115,9 +115,11 @@ DONE is always called exactly once unless playback was stopped."
                             "--data" body)
              :sentinel
              (lambda (proc _event)
-               (when (and (eq (process-status proc) 'exit)
+               ;; delete-process can report `signal', not `exit'.
+               (when (and (memq (process-status proc) '(exit signal))
                           (eq proc pilish-speak-player--fetch))
-                 (if (zerop (process-exit-status proc))
+                 (if (and (eq (process-status proc) 'exit)
+                          (zerop (process-exit-status proc)))
                      (pilish-speak-player--mpv-play buf done)
                    (pilish-speak-player--finish
                     done (format "TTS fetch failed (curl %d)"
@@ -137,8 +139,10 @@ DONE is always called exactly once unless playback was stopped."
              :command (list "mpv" "--really-quiet" "--no-terminal" "-")
              :sentinel
              (lambda (proc _event)
-               ;; Sentinels fire on start too; only exit completes.
-               (when (eq (process-status proc) 'exit)
+               ;; Sentinels fire on start too; exit OR signal (kills)
+               ;; complete the entry so the pump always advances.
+               (when (and (memq (process-status proc) '(exit signal))
+                          (eq proc pilish-speak-player--player))
                  (pilish-speak-player--finish done nil)))))
       (process-send-string pilish-speak-player--player audio)
       (process-send-eof pilish-speak-player--player))))

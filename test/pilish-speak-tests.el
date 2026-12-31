@@ -309,14 +309,18 @@
       (should (equal (list "replaced")
                      (mapcar (lambda (e) (plist-get e :text))
                              pilish-speak-queue)))
-      ;; The slot keeps the announcing session's tag: clearing the
-      ;; other session must not drop it, clearing its own must.
+      ;; The slot keeps the announcing session's tag: clearing A frees
+      ;; the slot and lets B's queued speech play (a playing A entry is
+      ;; stopped and forgotten without waiting on its callback).
       (pilish-speak-clear "A")
-      (should (equal '("replaced")
-                     (mapcar (lambda (e) (plist-get e :text))
-                             pilish-speak-queue)))
+      (should (equal "replaced"
+                     (plist-get pilish-speak--playing :text)))
+      (should-not pilish-speak-queue)
+      ;; A playing entry can no longer be slot-filled.
+      (should-not (pilish-speak-slot-fill id "mid"))
       (pilish-speak-clear "B")
       (should-not pilish-speak-queue)
+      (should-not pilish-speak--playing)
       (should-not (pilish-speak-slot-fill id "too late")))))
 
 ;;;; Fuzz invariant: content identical across delta splits; forbidden
@@ -340,6 +344,33 @@
           (delete-process proc))))
     ;; All final transcripts agree.
     (should (= 1 (length (delete-dups transcripts))))))
+
+(ert-deftest pilish-speak-clear-unwedges-pump ()
+  "Clearing playback drops the slot even if the player never calls done.
+A killed process may die without a done callback; the pump must not
+wait for one (regression: wedged slot silenced all later speech)."
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let ((lost-done nil))
+    (pilish-speak-tests--with-pipeline
+      ;; Player that records but never completes: simulates a lost callback.
+      (setq pilish-speak-player-start-function
+            (lambda (text done)
+              (push text pilish-speak-tests--heard)
+              (or lost-done (setq lost-done done))))
+      (pilish-speak--enqueue "s1" "First.")
+      (should (equal (list "First.") (reverse pilish-speak-tests--heard)))
+      (should pilish-speak--playing)
+      ;; A send arrives: clear must free the slot without waiting on the
+      ;; (now lost) done callback of the killed entry.
+      (pilish-speak-clear "s1")
+      (should-not pilish-speak--playing)
+      ;; New speech from the fresh reply must reach the player.
+      (pilish-speak--enqueue "s1" "Second.")
+      (should (equal '("First." "Second.")
+                     (reverse pilish-speak-tests--heard)))
+      ;; The late callback for the dead entry must not clobber entry two.
+      (when lost-done (funcall lost-done nil))
+      (should (equal "Second." (plist-get pilish-speak--playing :text))))))
 
 (provide 'pilish-speak-tests)
 ;;; pilish-speak-tests.el ends here

@@ -96,7 +96,11 @@ was dropped otherwise)."
     (when (and playing
                (or (null session)
                    (equal (plist-get playing :session) session)))
-      (funcall pilish-speak-player-stop-function))))
+      ;; Never rely on the player's done callback to free the slot: a
+      ;; killed process may die without one, wedging the pump forever.
+      (setq pilish-speak--playing nil)
+      (funcall pilish-speak-player-stop-function)
+      (pilish-speak--pump))))
 
 ;;;; Pump.
 
