@@ -51,6 +51,9 @@ main and prosody ("subtalker") samplers:
       pilish-speak-tts-temperature 0.5) ; lower = flatter, calmer
 ;; Optional style hint (variant-dependent; VoiceDesign is built for it):
 ;; (setq pilish-speak-tts-instructions "Speak in a calm, steady tone.")
+;; Speaking rate: the endpoint rejects speed != 1.0, so mpv stretches
+;; locally (pitch preserved):
+;; (setq pilish-speak-playback-speed 1.35)
 #+end_src
 
 ~M-x pilish-speak-stop~ kills whatever is queued and playing.

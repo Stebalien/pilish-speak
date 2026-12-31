@@ -71,6 +71,14 @@ Cold llama-swap swaps can push first-audio latency well past 30s."
   "Response audio format requested from the endpoint."
   :type 'string :group 'pilish-speak-player)
 
+(defcustom pilish-speak-playback-speed nil
+  "Playback rate multiplier for mpv, or nil for 1.0.
+The Qwen3-TTS endpoint rejects a \=`speed\=` request field, but mpv can
+time-stretch locally without shifting pitch, e.g. 1.3 for a brisker
+narration.  Ignored by the espeak backend."
+  :type '(choice (const :tag "normal" nil) number)
+  :group 'pilish-speak-player)
+
 (defcustom pilish-speak-espeak-args nil
   "Extra arguments for espeak-ng, as a list of strings."
   :type '(repeat string) :group 'pilish-speak-player)
@@ -231,7 +239,12 @@ DONE is always called exactly once unless playback was stopped."
              :noquery t
              :coding 'binary
              :connection-type 'pipe
-             :command (list "mpv" "--really-quiet" "--no-terminal" "-")
+             :command (append
+                       (list "mpv" "--really-quiet" "--no-terminal")
+                       (when pilish-speak-playback-speed
+                         (list (format "--speed=%g"
+                                       pilish-speak-playback-speed)))
+                       (list "-"))
              :sentinel
              (lambda (proc _event)
                ;; Sentinels fire on start too; exit OR signal (kills)
