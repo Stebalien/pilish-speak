@@ -251,6 +251,26 @@
             (should (string-search "Second part two." heard))))
       (delete-process proc))))
 
+(ert-deftest pilish-speak-bullets-spoken ()
+  "List items are prose, not structure: every bullet must be spoken.
+Regression: the walk stopped at list_item (neither prose, mute, nor
+container), so entire bullet lists went silent."
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let ((proc (pilish-speak-tests--proc "ps-bullets")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--stream
+           proc
+           "Intro line.\n\n- first bullet.\n- second bullet.\n\n1. ordered one.\n"
+           4)
+          (pilish-speak-tests--drain)
+          (let ((heard (pilish-speak-tests--heard)))
+            (should (string-search "Intro line." heard))
+            (should (string-search "first bullet." heard))
+            (should (string-search "second bullet." heard))
+            (should (string-search "ordered one." heard))))
+      (delete-process proc))))
+
 (ert-deftest pilish-speak-abort-no-text-end ()
   (skip-unless (pilish-speak-tests--grammar-p))
   ;; Partial text, then a USER send: stale speech must die, nothing spoken

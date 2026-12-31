@@ -112,8 +112,10 @@ warn when we spoke text the provider rewrote."
   "Node types never spoken verbatim; settled ones get announcements.")
 
 (defconst pilish-speak-router--container-types
-  '("list" "block_quote")
-  "Node types recursed into; their markers are never spoken.")
+  '("list" "list_item" "block_quote")
+  "Node types recursed into; their markers are never spoken.
+LIST_ITEM matters: without it every bullet's paragraph is unreachable
+in the walk (list -> list_item -> paragraph) and lists go silent.")
 
 (defun pilish-speak-router-flush (router)
   "Parse ROUTER's buffer and speak everything newly settled."
