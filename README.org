@@ -42,6 +42,10 @@ speech immediately).
 
 ** Delivery style
 
+Audio plays through one mpv process per reply — a single continuous
+stream, silence-padded between sentences — so there is no device start /
+stop per sentence and no clipping at entry boundaries.
+
 Every sentence is a separate generation, so prosody varies per sentence
 by default.  A fixed ~seed~ tames it; gufo honors the seed (verified
 byte-identical output):

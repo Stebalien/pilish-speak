@@ -247,15 +247,29 @@ spoken in the assistant's voice.
   B).
 - Per-sentence entries = per-sentence cancellation.
 
-** 6.2 Player backend  [done, revised] (rev#7: no shell pipelines)
+** 6.2 Player backend  [done, revised] (rev#13: one continuous stream)
 
 - Never ~sh -c "curl ... | mpv -"~: ~delete-process~ would signal the shell
   and orphan a playing mpv/curl, breaking both silence and failure detection.
-- Flow per spoken entry: async curl (binary, pipe) streams ~pcm~; a fresh
-  ~(mpv --no-config --no-terminal -)~ receives a self-written 44-byte WAV
-  header (24 kHz mono 16-bit, sizes 0xFFFFFFFF) then the PCM bytes as they
-  arrive; kill = ~delete-process~ on mpv → silence ≤100ms. Cancel mid-fetch
-  = kill the fetch process.
+- Flow: async curl (binary, pipe) streams ~pcm~ into a SHARED stdin of one
+  ~(mpv --no-config --no-terminal -)~ per burst.  The stream carries a
+  self-written 44-byte WAV header (24 kHz mono 16-bit, sizes 0xFFFFFFFF)
+  once, then entries appended with silence pads: lead 400ms, inter-entry
+  gap 300ms, trailing 500ms appended only on graceful close (idle timer or
+  ~stop~).  The pads are the point: a fresh stream clips its first words
+  while the output device spins up, and killing a process clips its last
+  words as the buffer is dropped — per-sentence mpv instances did both,
+  every sentence.  Kill = ~delete-process~ on mpv → silence ≤100ms.
+  Cancel mid-fetch = kill the fetch process.
+- DONE fires when an entry's bytes are WRITTEN, not played; playback runs
+  ahead of the pump.  No mixing — every entry is appended, in order — and
+  a written entry is never retracted, so retraction risk is unchanged.
+- Adoption (prefetched entry plays): a finished fetch writes from its
+  buffer; an in-flight one is followed byte-wise, then completed from the
+  buffer at its sentinel.  A fetch that died BEFORE adoption completes
+  DONE inline — a dead process never fires a sentinel, and a DONE that
+  never fires wedges the serial pump (observed: 60s of silence, six
+  entries queued behind a fetch that had already exited).
 - Format measurements (qwen3-tts-base, 365-char sentence):
   | request                       | TTFB | streams?                    |
   | wav + stream_format=audio     | 9.5s | no (generated, then sent)   |
@@ -269,7 +283,9 @@ spoken in the assistant's voice.
   start consumes the slot). Both enqueue-thrash (replace on every arrival)
   and a no-op-while-anything-fetches guard each, alone, starved the next
   entry to a cold fetch and made the server log 499s.
-- Serial pump: exactly one playing process; queue behind it.
+- Serial pump: one entry fetching/writing at a time, into the shared
+  stream; queue behind it.  DONE-on-write makes the pump as fast as the
+  fetches, which is what keeps prefetch gaps ahead of playback.
 
 ** 6.3 Failure policy (session-scoped, rev#12)
 
@@ -309,6 +325,7 @@ config):
 | pilish-speak-voice | "ryan" | baked-in speaker |
 | pilish-speak-tts-seed | nil | fixed seed => steady prosody |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
+| pilish-speak-player-program | "mpv" | player binary; unwrapped builds keep it off D-Bus (see docstring) |
 | pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
 | pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
 (internal: sentence cuts shorter than 4 chars are extended; not a knob)

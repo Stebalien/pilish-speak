@@ -20,7 +20,9 @@
 Each entry is a plist :id :session :text.  Newest at the end.")
 
 (defvar pilish-speak--playing nil
-  "Entry currently being played, or nil.")
+  "Entry currently fetching/writing to the player stream, or nil.
+Playback runs ahead of this: the stream holds everything already
+written, so clearing takes effect at the stop, not here.")
 
 (defvar pilish-speak--next-id 0
   "Slot id counter.")
@@ -28,6 +30,8 @@ Each entry is a plist :id :session :text.  Newest at the end.")
 (declare-function pilish-speak-player-discard "pilish-speak-player")
 (defvar pilish-speak-player-start-function #'ignore
   "Called as (FUNCTION TEXT DONE), DONE being (CALLBACK &optional ERROR).
+DONE fires when TEXT's bytes are written to the output stream, not
+when they finish playing -- playback runs ahead (DESIGN.org 6.2).
 Set to a real backend by `pilish-speak-player.el'; tests bind it.")
 
 (defvar pilish-speak-player-stop-function #'ignore
