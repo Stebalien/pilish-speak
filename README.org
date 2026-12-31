@@ -1,86 +1,16 @@
 #+title: pilish-speak — spoken replies for Pi in Emacs
 
-Minor mode that speaks Pi's assistant replies (via [[https://github.com/adamnelson/pilish][pilish]]) out loud, with a
-persistent speak / don't-speak toggle rather than per-response hotkeys.
+Minor mode that speaks Pi's assistant replies (via [[https://github.com/adamnelson/pilish][pilish]]) out loud with a
+persistent speak / don't-speak toggle. Tables and code are never read verbatim;
+tables get a spoken reference plus an optional one-sentence summary from a
+small local model. All audio inference stays on a local OpenAI-compatible
+server.
 
-* Architecture
+*Design:* see [[file:DESIGN.org]] — complete, evidence-backed (live RPC-event
+probes against pilish; probe fixture in ~test/fixtures/~).
 
-Two-stage speech pipeline (as used by screen readers and voice-mode chatbots):
-
-  RPC events → ts markdown region router → [optional small-model rewriter] → TTS backend
-
-** Input: pilish event seam
-
-pilish runs ~pi --mode rpc~ and exposes ~pilish-process-event-functions~
-(pilish-core.el) — an observer hook over raw JSON events: ~message_start~,
-~assistantMessageEvent~ (~text_start~/~text_delta~/~text_end~), ~message_end~.
-We observe, never consume.
-
-Because we tap the RPC stream, we see *structured blocks*, not rendered text:
-no TUI chrome, no re-parsing markdown out of the chat buffer.
-
-** Stage 1: tree-sitter markdown region router
-
-Probe finding (test/fixtures/probe-table-reply.jsonl): tables and code fences
-are NOT content blocks — a whole reply (prose + table + code + prose) streams
-as one ~text~ content block (~contentIndex~), with ~thinking~ separate, and
-~text_end.content~ is authoritative. So routing happens *inside* the text
-block, via the Markdown grammar — not on pi's block types.
-
-Hidden buffer per text block ← append ~text_delta~; one incremental ts parser
-per buffer. Query top-level nodes; speak only *settled* nodes (not the
-unstable tail; ~text_end~ reconciles — e.g. a lone ~| a | b |~ line is a
-~paragraph~ until the ~|---|~ separator reclassifies it as a ~table~):
-
-| node              | speech                                             |
-|-------------------|----------------------------------------------------|
-| paragraph         | regex sentence-chunks, speak live (safe: a         |
-|                   | paragraph can never contain fences or tables)      |
-| table             | "There's a table." + optional stage-2 summary      |
-| fenced_code_block | "Code block, 14 lines of Rust." via info_string    |
-| list              | counted, screen-reader style                       |
-| thinking (block)  | skipped (separate contentIndex)                    |
-| links/emphasis    | markdown-inline for clean spoken text              |
-
-Grammar: reuse pilish's pinned recipe (~pilish-essential-grammar-recipes~,
-tree-sitter-markdown v0.5.4) — depending on pilish guarantees it's installed.
-Perf: mirror pilish's ~pilish--streaming-table-candidate~ gate — skip the ts
-query entirely while no ~|~ or ~```~ has appeared since the last check.
-
-** Stage 2: small-model rewriter (opt-in, off the critical path)
-
-Fast model on the local inference server rewrites layout-dependent content
-(tables, long lists) into one spoken sentence — "read-aloud rewriting".
-- fired per block (or per message tail for table-heavy replies), ~300ms
-- prose keeps streaming while it runs; summary lands in the message's queue
-- cached by block hash
-- rewriter prompt follows write-for-the-ear rules (short sentences, no lists)
-
-Rationale: rules handle ~90% for free; the model only does content
-compression, never per-sentence rewrites (latency + mush).
-
-** Playback
-
-Sentence queue → TTS backend (default: OpenAI-compatible ~/v1/audio/speech~
-on the local server, piped to a single ~mpv~ subprocess). Toggle off or ESC
-kills the player and clears the queue: silence is immediate.
-
-* Design status / open questions
-
-- [x] block boundary fidelity: probed live — tables/code are inside one text
-      block; ts region router replaces block-type routing (fixture committed)
-- [x] sentence chunker: sentence regex inside paragraph nodes only; ts
-      guarantees no fences/tables there
-- [ ] node settlement rule: last-node ambiguity at flush boundaries — define
-      precisely, lean on text_end
-- [ ] queue ordering vs. summary latency (placeholder phrase vs. speak at
-      message_end)
-- [ ] TTS backend protocol (server, voice, format)
-- [ ] spoken-text frontend: strip emphasis, links to link-text, inline code
-- [ ] globalized mode vs. per-buffer; multi-session (several pilish chats)
-      — one shared queue or per-session?
-- [ ] barge-in: pause speech when the user starts typing?
-- [ ] STT (dictation) in the same package or separate?
+Status: design complete; implementation next (see DESIGN.org §11 layout, §12
+open questions).
 
 * License
 

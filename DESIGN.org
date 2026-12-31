@@ -1,0 +1,269 @@
+#+title: pilish-speak design
+:PROPERTIES:
+:ID:       pilish-speak-design
+:END:
+
+Complete design. Each decision lists its evidence (live probes against this
+machine's Emacs/Pi, or cited precedent). Status markers: [done] settled here;
+[open] unresolved; [v1] first implementation scope.
+
+* 1. Goals
+
+- A persistent *speak / don't-speak mode* (user requirement, not a per-response
+  hotkey) that reads Pi's assistant replies aloud while they stream.
+- Never speak code, tables, or TUI/decoration noise; tables get a spoken
+  reference and (optionally) a one-sentence generated summary.
+- Speech lags generation by roughly one sentence.
+- All inference stays on the user's local server (gufo); no cloud.
+
+Non-goals: STT/dictation (separate package, future); reading the *transcript*
+history on demand beyond "re-read last reply"; multilingual tuning beyond
+pass-through; non-pilish frontends.
+
+* 2. Inputs: pilish RPC events  [done]
+
+pilish runs ~pi --mode rpc~ (~make-process~, JSON-RPC, NOT a TUI). Observe via
+~pilish-process-event-functions~ (~pilish-core.el~, called ~(PROCESS EVENT)~
+before the display handler; return nil = observe-only). Never consume events.
+
+Probe-verified event sequence for one reply (fixture:
+~test/fixtures/probe-table-reply.jsonl~):
+
+#+begin_example
+message_start            (role assistant)
+  assistantMessageEvent: thinking_start  contentIndex=0
+  assistantMessageEvent: thinking_delta  contentIndex=0   <- NEVER speak
+  assistantMessageEvent: text_start      contentIndex=1
+  assistantMessageEvent: text_delta      contentIndex=1   <- speak source
+  assistantMessageEvent: thinking_end    contentIndex=0 (authoritative)
+  assistantMessageEvent: text_end        contentIndex=1 (authoritative)
+message_end              message.content = final blocks
+turn_end / agent_end / agent_settled
+#+end_example
+
+Facts:
+- [done] A markdown table and code fences stream *inside a single ~text~
+  content block* — they are NOT separate content blocks. ~contentIndex~
+  distinguishes content blocks only (thinking vs text vs toolCall).
+- [done] ~text_end.content~ is authoritative (docs/json.md + probe).
+- [done] ~extension_ui_request~ events interleave (our extensions emit them);
+  ignore every event type not listed above.
+- Multiple assistant messages per prompt (tool loops): treat each
+  ~message_start~ as a fresh speech unit; ~agent_settled~ = end of the turn's
+  speaking, flush summaries there.
+
+* 3. Region router: tree-sitter markdown  [done]
+
+Grammar facts (probe against this machine: Emacs 32.0.50, grammar from
+=nix .../emacs-packages-deps/lib=; pilish installs v0.5.4 recipe,
+~pilish-essential-grammar-recipes~):
+
+- top level: ~document > section > blocks~ — *flatten ~section~*, a reply with
+  no headings is ONE section containing all blocks.
+- block node types (v0.5.4): ~paragraph~, ~pipe_table~ (children
+  ~pipe_table_header~, ~pipe_table_delimiter_row~, ~pipe_table_row~),
+  ~fenced_code_block~ (child ~info_string > language~), ~html_block~,
+  ~thematic_break~, ~atx_heading~, ~setext_heading~, ~block_quote~,
+  ~list~/~list_item~, ~paragraph > inline~ (inline grammar).
+- [done] Classification wobble PROBED: ~| a | b |\n~ alone = ~paragraph;~
+  reclassifies to ~pipe_table~ when ~|---|~ arrives.
+- Grammar discovery differs by version: Emacs 32 uses ~treesit-extra-load-path~
+  (no ~treesit-grammars-dir~); Emacs 30/31 use ~treesit-grammars-dir~. Tests
+  must set whichever exists; runtime: depend on pilish (it guarantees
+  installation; verify ~treesit-language-available-p~ at startup).
+
+** 3.1 Buffer model
+
+- One hidden buffer + one incremental ~treesit-parser~ *per active text block*
+  (~contentIndex~), fed raw ~text_delta~. NEVER parse the chat buffer
+  (overlays/jit-lock; separate lifecycle).
+- Buffers killed at ~message_end~.
+
+** 3.2 Speaking position
+
+State per router: ~spoken-end~ (monotonic byte position in the buffer),
+~announced-end~ (position through which non-prose announcements were queued).
+
+On each flush (coalesced, mirror pilish's ~pilish--stream-delta-render-interval~
+0.05s; cheap gate first: if no ~|~ or ~```~ appeared since last parse, the tree
+is all prose — see 3.4, sentence path without query):
+
+1. Parse; collect block nodes = children of document with ~section~ flattened,
+   in order, dropping whitespace-only nodes.
+2. *Settlement*: a block is settled if it is not the LAST block, or the router
+   is finalized (~text_end~). Rationale (probed): only the last block can be
+   reclassified by future bytes.
+3. Walk blocks in order:
+   - ~paragraph~ (or ~atx_heading~/~setext_heading~ — speak heading text):
+     speak region ~max(start, spoken-end) .. limit~ where limit is
+     - settled: block end;
+     - unsettled last block: end of last *complete line*; and never speak a
+       complete line matching ~^[ \t]*\|~ (the table-header case; the only
+       harmful reclassification — setext-heading reclassification speaks the
+       same bytes, harmless).
+     Advance ~spoken-end~.
+   - ~pipe_table~ / ~fenced_code_block~ / ~html_block~: speak nothing;
+     when settled and past ~announced-end~, queue an announcement (§4) and
+     summary job (§5); advance ~spoken-end~ and ~announced-end~.
+   - ~list~, ~block_quote~: recurse into children (paragraphs inside get
+     spoken; the list marker itself never does). [v1: speak contained
+     paragraphs; counted-announcement like screen readers is [open] nice-to-have]
+
+** 3.3 text_end reconciliation
+
+Deltas and ~text_end.content~ should be identical (probe: identical). On
+mismatch: buffer contents are replaced by the authoritative string; ~spoken-end~
+is re-interpreted as a *character count into spoken bytes*; any text already
+spoken is never re-spoken; remainder from ~spoken-end~ is re-queued through the
+router as a fresh suffix. Log a warning.
+
+** 3.4 Sentence chunker (prose only)
+
+- Operates inside ~paragraph~ nodes only — a paragraph node can NEVER contain
+  a fence or table (probed grammar property), so regex is safe there.
+- Emit on ~(?<=[.!?…])[)"'”’]*[ \t]*\n?[ \t]+~ boundaries (whitespace after
+  terminator), plus at block-settlement (flush remainder).
+- Guard: don't emit chunks < ~pilish-speak-min-sentence-chars~ (default 4) by
+  themselves — prepend to next chunk (avoids speaking "2. " from numbering
+  oddities). [open] numbered/lettered list items that parse as paragraphs
+  ("1. do thing") will speak literally — acceptable v1; strip leading markers.
+
+** 3.5 Spoken-text cleanup  [v1 = regex, inline grammar = future]
+
+Before queueing a prose sentence:
+- links ~[text](url)~ → ~text~; images → "an image"
+- strip emphasis ~*x* **x** _x_ ~~x~~; inline code ~`x`~ → x
+- strip html tags; URLs bare → "a link"
+- numbers/units: pass through (TTS handles); [open] config hook for custom
+  substitutions (e.g. "gufo" pronunciation).
+
+* 4. Announcements (non-prose blocks)  [v1 templates, done]
+
+- table: "There's a table here." / after summary job: summary sentence(s).
+  Template chosen to avoid reading any cell content.
+- code: "A code block, {N} lines of {lang}." (lang from ~info_string~,
+  omit clause if absent). Never speak code.
+- html: "Some embedded HTML content."
+- Templates are a defcustom returning text from (type, node) so users can
+  rewrite policy (e.g. route big tables to summaries always).
+
+* 5. Stage 2: table summaries via small model  [v1 optional flag, default on]
+
+- Job: one chat-completion request to gufo: system prompt = write-for-the-ear
+  rules ("one or two short spoken sentences describing what the table shows;
+  never enumerate rows"); user content = the settled ~pipe_table~ markdown.
+- Runs asynchronously; NEVER blocks the sentence stream (prose keeps playing;
+  summary lands in the message's queue and is spoken after the current message's
+  live prose ends — i.e., at ~message_end~, preserving order).
+- Timeout ~pilish-speak-summary-timeout~ (default 2.0s): on timeout, the plain
+  announcement stands; late summaries are dropped (queue slot gone).
+- Cache: hash of table markdown → summary; unbounded [open: LRU].
+- Model: ~pilish-speak-summary-model~ (gufo model id); endpoint OpenAI-style
+  ~/v1/chat/completions~.
+
+* 6. Playback
+
+** 6.1 Queue (global)
+
+- ONE global FIFO shared by all sessions; entries tagged ~(session message-id)~.
+  Two voices talking is worse than one queue. [open: per-session mute]
+- ~pilish-speak-clear~ semantics (see §7): drop queue + kill current TTS
+  request process; audio stops ≤100ms (mpv kill).
+- Coalescing: consecutive prose chunks from the same message are sent as
+  separate requests only at sentence granularity (request per sentence keeps
+  first-audio latency ~150–300ms and allows cheap cancellation).
+
+** 6.2 Player backend
+
+- Interface: ~pilish-speak-player-start~ (text → begin async playback, returns
+  handle w/ ~stop~), selected by ~pilish-speak-backend~:
+  - [v1] ~mpv-curl~: ~curl -s URL -d json | mpv --really-quiet --no-terminal
+    --input-ipc-server=nil -~  (OpenAI ~/v1/audio/speech~, response_format
+    configurable, default ~mp3~? use ~pcm_s16le~→paplay for lowest latency;
+    [open] pick by measurement, not taste).
+  - [v1 fallback] ~espeak-ng~ directly (no server; degraded quality; lets the
+    package work with gufo down).
+  - [future] piper local; elevenlabs.
+- One player process per sentence; a serial pump ensures no overlap.
+
+** 6.3 Failure policy
+
+- Player binary missing at startup: refuse mode-on with a message naming it.
+- HTTP failures (server down): disable mode for the *session turn*, warn once
+  (avoid spamming), re-arm on next user prompt. No retries mid-reply.
+
+* 7. Mode semantics
+
+- ~pilish-speak-mode~: *globalized* minor mode (~global-minor-mode~ style) —
+  the toggle is one global switch; state machine attaches to every pilish
+  process via ~pilish-chat-mode-hook~ adding the event observer.
+- Turning OFF mid-reply: clear queue, kill current player: immediate silence.
+- Turning ON mid-reply: speak from NOW (start position = current text position
+  in live blocks; do not replay already-rendered text). [done decision]
+- *Barge-in* [v1]: typing in any ~pilish-input-buffer~ pauses playback (queue
+  holds); resumes when idle after ~pilish-speak-barge-resume~ seconds (default
+  3) or when the reply's next sentence completes. Sending a prompt always
+  clears the queue (new turn dominates; in-progress prose is stale). [open]
+- Footer/modeline indicator: " 🔊" when mode on (global minor-mode lighter).
+
+* 8. Config surface (defcustoms)
+
+| var | default | meaning |
+| pilish-speak-backend | mpv-curl | player backend |
+| pilish-speak-tts-url | http://localhost:8000/v1/audio/speech | gufo endpoint |
+| pilish-speak-tts-model | "tts-1" | TTS model id |
+| pilish-speak-voice | "af_heart" | voice id |
+| pilish-speak-response-format | wav | per-backend [open: measure] |
+| pilish-speak-summary-model | "qwen3-4b" [placeholder] | summarizer |
+| pilish-speak-summary-timeout | 2.0 | drop late summaries |
+| pilish-speak-summarize-tables | t | stage-2 on/off |
+| pilish-speak-min-sentence-chars | 4 | chunk guard |
+| pilish-speak-barge-resume | 3 | seconds |
+| pilish-speak-announcement-templates | (alist) | §4 policy |
+
+* 9. Privacy & safety
+
+- Text leaves Emacs only to the configured local server URLs; mode is opt-in
+  per session, default off; audio is never written to disk (pipes only).
+- Event observer is read-only; never returns non-nil (pilish doc: consuming
+  breaks display state).
+- No advice anywhere; only documented pilish hooks.
+
+* 10. Testing
+
+- [v1] Batch ert: replay ~probe-table-reply.jsonl~ event plists through
+  router+chunker with a recording fake player; assert: prose sentences spoken
+  in order; no cell text ("Apple", "Red"), no code tokens ("println"), code
+  announcement present with lang rust; table announcement present.
+- Wobble unit tests: feed events split so header row arrives alone, then
+  delimiter; assert nothing from the pipe lines spoken.
+- Fuzz-ish: random delta-boundary splits of fixture content (byte chunks
+  1..17) must produce identical spoken output (modulo sentence boundaries).
+- Grammar-dependent tests skip with notice when ~treesit-language-available-p~
+  is nil.
+- Manual checklist in ~MANUAL.org~ [open] (real gufo, real mpv).
+
+* 11. Package layout
+
+#+begin_example
+pilish-speak.el        mode, config, lifecycle, event observer
+pilish-speak-router.el hidden buffers, ts region walk, settlement, sentences
+pilish-speak-speak.el  sentence → cleanup → queue
+pilish-speak-player.el backends (mpv-curl, espeak-ng)
+pilish-speak-summarize.el stage-2 jobs + cache
+test/pilish-speak-router-tests.el  (batch ert, fixtures)
+#+end_example
+
+- Requires: Emacs 30.1+ (tree-sitter), pilish. Package-Requires header set.
+- Fallback when grammar unavailable: refuse mode-on, suggest
+  ~pilish-essential-grammar-recipes~ (pilish installs it anyway).
+- MELPA-ready (git repo, header block, single feature namespace).
+
+* 12. Open questions (tracked)
+
+- [open] response_format/latency measurement (wav-over-pipe vs mp3-over-mpv).
+- [open] list announcement policy (speak-contained vs counted).
+- [open] per-session mute / focus policy beyond §7.
+- [open] "re-read last reply" command (cheap: keep last message's queue).
+- [open] summary cache eviction.
+- [open] STT package split & push-to-talk UX (separate design doc when started).
