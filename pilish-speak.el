@@ -33,6 +33,20 @@
 (defvar pilish-process-exit-functions)    ; pilish-core
 (defvar pilish-speak-player-start-function)
 (defvar pilish-speak-player-stop-function)
+(defvar pilish-speak-player-prepare-function)
+(declare-function pilish-speak-player-start "pilish-speak-player")
+(declare-function pilish-speak-player-discard "pilish-speak-player")
+(declare-function pilish-speak-player-prepare "pilish-speak-player")
+
+;; Wire the real backend by default: `pilish-speak-speak' keeps these
+;; indirected for tests, but silence-by-default is a trap.  setq-default
+;; so later user `setq' still wins.
+(setq-default pilish-speak-player-start-function
+              #'pilish-speak-player-start)
+(setq-default pilish-speak-player-stop-function
+              #'pilish-speak-player-stop)
+(setq-default pilish-speak-player-prepare-function
+              #'pilish-speak-player-prepare)
 (defvar pilish-speak-mode)
 (declare-function pilish-speak--pump "pilish-speak-speak")
 
@@ -188,7 +202,8 @@
     (setq pilish-speak--resume-timer nil))
   (setq pilish-speak--paused nil)
   (pilish-speak-clear)
-  (pilish-speak-player-stop))
+  (pilish-speak-player-stop)
+  (pilish-speak-player-discard))
 
 ;;;###autoload
 (define-minor-mode pilish-speak-mode

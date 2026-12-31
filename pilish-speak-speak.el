@@ -34,6 +34,11 @@ Set to a real backend by `pilish-speak-player.el'; tests bind it.")
 (defvar pilish-speak-player-stop-function #'ignore
   "Called with no arguments to stop current playback immediately.")
 
+(defvar pilish-speak-player-prepare-function #'ignore
+  "Called as (FUNCTION TEXT) to prefetch speech for TEXT in background.
+The pump calls it for the entry queued behind the playing one; a
+backend without prefetch support stays `ignore'.")
+
 ;;;; Markdown cleanup (DESIGN.org 3.5).
 
 (defun pilish-speak-clean (text)
@@ -68,6 +73,10 @@ Set to a real backend by `pilish-speak-player.el'; tests bind it.")
           (nconc pilish-speak-queue
                  (list (list :id pilish-speak--next-id
                              :session session :text text))))
+    ;; Synthesis overlaps playback, not just each other: queueing behind
+    ;; a playing entry starts its fetch NOW.
+    (when pilish-speak--playing
+      (funcall pilish-speak-player-prepare-function text))
     (pilish-speak--pump)))
 
 (defun pilish-speak--enqueue-raw (session sentence)
@@ -111,6 +120,11 @@ was dropped otherwise)."
              pilish-speak-queue)
     (let ((entry (pop pilish-speak-queue)))
       (setq pilish-speak--playing entry)
+      ;; Overlap synthesis with playback: generation is faster than
+      ;; realtime, so the next sentence should be ready when this ends.
+      (when-let* ((next (car pilish-speak-queue)))
+        (funcall pilish-speak-player-prepare-function
+                 (plist-get next :text)))
       (funcall pilish-speak-player-start-function
                (plist-get entry :text)
                (lambda (&optional _error)

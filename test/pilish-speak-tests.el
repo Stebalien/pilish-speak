@@ -51,6 +51,7 @@
          (pilish-speak-player-start-function
           #'pilish-speak-tests--fake-player)
          (pilish-speak-player-stop-function #'ignore)
+         (pilish-speak-player-prepare-function #'ignore)
          (pilish-speak--active-routers nil)
          (pilish-speak--dirty nil)
          (pilish-speak--flush-timer nil)
@@ -297,6 +298,7 @@
 (ert-deftest pilish-speak-slot-fill-and-tagged-clear ()
   (let ((pilish-speak-player-start-function #'ignore) ; block the pump
         (pilish-speak-player-stop-function #'ignore)
+        (pilish-speak-player-prepare-function #'ignore)
         (pilish-speak--active-routers nil)
         (pilish-speak--playing nil)
         (pilish-speak--paused nil)
@@ -344,6 +346,27 @@
           (delete-process proc))))
     ;; All final transcripts agree.
     (should (= 1 (length (delete-dups transcripts))))))
+
+(ert-deftest pilish-speak-prefetch-follows-queue ()
+  "Speech queued behind a playing entry is prefetched immediately."
+  (pilish-speak-tests--with-pipeline
+    (let ((prepared nil) (deferred nil))
+      (setq pilish-speak-player-start-function
+            (lambda (text done)
+              (push text pilish-speak-tests--heard)
+              (or deferred (setq deferred done))))
+      (setq pilish-speak-player-prepare-function
+            (lambda (text) (push text prepared)))
+      (pilish-speak--enqueue "s1" "One.")
+      (should (null prepared))   ; nothing queued behind: no prefetch
+      (pilish-speak--enqueue "s1" "Two.")
+      (should (equal '("Two.") prepared))
+      ;; When One finishes, Two plays without a fresh fetch request:
+      ;; the pump's own prefetch saw the same prepared text.
+      (funcall deferred nil)
+      (should (equal "Two." (plist-get pilish-speak--playing :text)))
+      (should (equal '("One." "Two.")
+                     (reverse pilish-speak-tests--heard))))))
 
 (ert-deftest pilish-speak-clear-unwedges-pump ()
   "Clearing playback drops the slot even if the player never calls done.

@@ -55,6 +55,10 @@ Cold llama-swap swaps can push first-audio latency well past 30s."
 (defvar pilish-speak-player--fetch nil "Fetching curl process.")
 (defvar pilish-speak-player--player nil "Playing mpv/espeak process.")
 (defvar pilish-speak-player--buf nil "Fetch output buffer.")
+(defvar pilish-speak-player--prepared nil
+  "Prefetched audio as (TEXT . BUFFER), or nil.")
+(defvar pilish-speak-player--prepare-fetch nil
+  "Prefetch curl process.")
 
 (defun pilish-speak-player-available-p ()
   "Non-nil when the selected backend's binaries exist."
@@ -64,7 +68,9 @@ Cold llama-swap swaps can push first-audio latency well past 30s."
     (_ nil)))
 
 (defun pilish-speak-player-stop ()
-  "Kill any fetch/player process: immediate silence."
+  "Kill any fetch/player process: immediate silence.
+Prefetched audio survives: barge-in pause should not force a refetch
+on resume.  Use `pilish-speak-player-discard' to drop it."
   (dolist (p (list pilish-speak-player--fetch pilish-speak-player--player))
     (when (and p (process-live-p p)) (delete-process p)))
   (setq pilish-speak-player--fetch nil
@@ -73,12 +79,65 @@ Cold llama-swap swaps can push first-audio latency well past 30s."
     (kill-buffer pilish-speak-player--buf))
   (setq pilish-speak-player--buf nil))
 
+(defun pilish-speak-player-discard ()
+  "Drop prefetched audio and any in-flight prefetch request."
+  (when (and pilish-speak-player--prepare-fetch
+             (process-live-p pilish-speak-player--prepare-fetch))
+    (delete-process pilish-speak-player--prepare-fetch))
+  (setq pilish-speak-player--prepare-fetch nil)
+  (when (and pilish-speak-player--prepared
+             (buffer-live-p (cdr pilish-speak-player--prepared)))
+    (kill-buffer (cdr pilish-speak-player--prepared)))
+  (setq pilish-speak-player--prepared nil))
+
+(defun pilish-speak-player-prepare (text)
+  "Prefetch speech for TEXT in the background.
+Replaces any prepared entry for different text.  No-op for backends
+that need no fetch."
+  (when (eq pilish-speak-backend 'mpv)
+    (cond
+     ((and pilish-speak-player--prepared
+           (not (string= (car pilish-speak-player--prepared) text)))
+      (pilish-speak-player-discard)
+      (pilish-speak-player-prepare text))
+     ((or pilish-speak-player--prepared
+          pilish-speak-player--prepare-fetch)
+      nil)                      ; already prefetching or ready
+     (t
+      (let ((buf (generate-new-buffer " *pilish-speak-prepare*")))
+        (setq pilish-speak-player--prepare-fetch
+              (make-process
+               :name "pilish-speak-prepare"
+               :buffer buf
+               :coding 'binary
+               :noquery t
+               :connection-type 'pipe
+               :command (pilish-speak-player--curl-command text)
+               :sentinel
+               (lambda (proc _event)
+                 (when (and (memq (process-status proc) '(exit signal))
+                            (eq proc pilish-speak-player--prepare-fetch))
+                   (setq pilish-speak-player--prepare-fetch nil)
+                   (if (and (eq (process-status proc) 'exit)
+                            (zerop (process-exit-status proc))
+                            (buffer-live-p buf)
+                            (> (buffer-size buf) 0))
+                       (setq pilish-speak-player--prepared
+                             (cons text buf))
+                     (when (buffer-live-p buf) (kill-buffer buf))))))))))))
+
 (defun pilish-speak-player-start (text done)
   "Play TEXT; call DONE with nil on success, non-nil error string.
 DONE is always called exactly once unless playback was stopped."
   (pcase pilish-speak-backend
     ('espeak-ng (pilish-speak-player--espeak text done))
-    (_ (pilish-speak-player--mpv text done))))
+    (_ (if (and pilish-speak-player--prepared
+               (string= (car pilish-speak-player--prepared) text)
+               (buffer-live-p (cdr pilish-speak-player--prepared)))
+           (let ((buf (cdr (prog1 pilish-speak-player--prepared
+                             (setq pilish-speak-player--prepared nil)))))
+             (pilish-speak-player--mpv-play buf done))
+         (pilish-speak-player--mpv text done)))))
 
 (defun pilish-speak-player--finish (done error)
   "Run DONE with ERROR unless DONE is nil; clear process refs."
@@ -87,43 +146,45 @@ DONE is always called exactly once unless playback was stopped."
         pilish-speak-player--buf nil)
   (when done (funcall done error)))
 
+(defun pilish-speak-player--curl-command (text)
+  "curl argv requesting TEXT as speech from the endpoint."
+  (list "curl" "--silent" "--show-error" "--fail"
+        "--max-time"
+        (number-to-string (or pilish-speak-tts-timeout 120))
+        pilish-speak-tts-url
+        "--header" "Content-Type: application/json"
+        "--data"
+        (json-encode `((model . ,(or pilish-speak-tts-model "tts-1"))
+                       (input . ,text)
+                       (voice . ,(or pilish-speak-voice "default"))
+                       (response_format .
+                        ,(or pilish-speak-response-format "wav"))))))
+
 (defun pilish-speak-player--mpv (text done)
   "Fetch TEXT as speech, then feed the bytes to a fresh mpv stdin."
   (let ((buf (generate-new-buffer " *pilish-speak-fetch*")))
     (setq pilish-speak-player--buf buf)
-    (let ((json-encoding-pretty-print nil)
-          (body (json-encode `((model . ,(or pilish-speak-tts-model "tts-1"))
-                               (input . ,text)
-                               (voice . ,(or pilish-speak-voice "default"))
-                               (response_format .
-                                ,(or pilish-speak-response-format "wav"))))))
-      (setq pilish-speak-player--fetch
-            (make-process
-             :name "pilish-speak-fetch"
-             :buffer buf
-             :coding 'binary
-             :noquery t
-             ;; Default process-connection-type is a pty; audio bytes
-             ;; must not pass through tty conversion.
-             :connection-type 'pipe
-             :command (list "curl" "--silent" "--show-error" "--fail"
-                            "--max-time"
-                            (number-to-string
-                             (or pilish-speak-tts-timeout 120))
-                            pilish-speak-tts-url
-                            "--header" "Content-Type: application/json"
-                            "--data" body)
-             :sentinel
-             (lambda (proc _event)
-               ;; delete-process can report `signal', not `exit'.
-               (when (and (memq (process-status proc) '(exit signal))
-                          (eq proc pilish-speak-player--fetch))
-                 (if (and (eq (process-status proc) 'exit)
-                          (zerop (process-exit-status proc)))
-                     (pilish-speak-player--mpv-play buf done)
-                   (pilish-speak-player--finish
-                    done (format "TTS fetch failed (curl %d)"
-                                 (process-exit-status proc)))))))))))
+    (setq pilish-speak-player--fetch
+          (make-process
+           :name "pilish-speak-fetch"
+           :buffer buf
+           :coding 'binary
+           :noquery t
+           ;; Default process-connection-type is a pty; audio bytes
+           ;; must not pass through tty conversion.
+           :connection-type 'pipe
+           :command (pilish-speak-player--curl-command text)
+           :sentinel
+           (lambda (proc _event)
+             ;; delete-process can report `signal', not `exit'.
+             (when (and (memq (process-status proc) '(exit signal))
+                        (eq proc pilish-speak-player--fetch))
+               (if (and (eq (process-status proc) 'exit)
+                        (zerop (process-exit-status proc)))
+                   (pilish-speak-player--mpv-play buf done)
+                 (pilish-speak-player--finish
+                  done (format "TTS fetch failed (curl %d)"
+                               (process-exit-status proc))))))))))
 
 (defun pilish-speak-player--mpv-play (buf done)
   "Stream fetched audio in BUF into a new mpv process."
