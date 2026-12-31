@@ -38,7 +38,7 @@ text exactly once, from the same FIFO order the calls came in.
   :type 'string
   :group 'pilish-speak-normalize)
 
-(defcustom pilish-speak-normalize-timeout 15
+(defcustom pilish-speak-normalize-timeout 30
   "Seconds before a rewrite request is abandoned (original is spoken)."
   :type 'number
   :group 'pilish-speak-normalize)
@@ -139,7 +139,10 @@ silence speech.  REQ is unused by this implementation."
                                      (list :role "system"
                                            :content pilish-speak-normalize--system)
                                      (list :role "user" :content text)))
-                       (max_tokens . 1024)
+                       ;; Reasoning-capable models spend much of this
+                       ;; budget on hidden reasoning before any content;
+                       ;; too small a limit yields an empty rewrite.
+                       (max_tokens . 4096)
                        (temperature . 0))))
      :sentinel
      (lambda (proc _event)
