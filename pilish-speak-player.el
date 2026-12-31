@@ -48,6 +48,15 @@ fixed value makes prosody consistent across sentences."
   :type '(choice (const :tag "random per request" nil) natural)
   :group 'pilish-speak-player)
 
+(defcustom pilish-speak-player-program "mpv"
+  "Player program invoked by the default backend.
+Distro wrappers may inject scripts (Nixpkgs adds mpris and modernz
+via argv, which \=`--no-config\=' cannot veto).  Point this at a
+script-free build -- e.g. Nix's \=`mpv-unwrapped' -- to keep the
+player off D-Bus.  Requires mpv 0.42+ for \=`--no-media-controls'."
+  :type 'string
+  :group 'pilish-speak-player)
+
 (defcustom pilish-speak-playback-speed nil
   "Playback rate multiplier for mpv, or nil for 1.0.
 The Qwen3-TTS endpoint rejects a \=`speed\=` request field, but mpv can
@@ -65,7 +74,8 @@ narration."
 
 (defun pilish-speak-player-available-p ()
   "Non-nil when curl and mpv are installed."
-  (and (executable-find "curl") (executable-find "mpv")))
+  (and (executable-find "curl")
+       (executable-find pilish-speak-player-program)))
 
 (defun pilish-speak-player-stop ()
   "Kill any fetch/player process: immediate silence.
@@ -184,7 +194,11 @@ from its buffer, an in-flight one is adopted and piped live."
 No --really-quiet: it suppresses the very messages that explain
 early exits; diagnostics go to the stderr buffer instead."
   (append
-   (list "mpv" "--no-config" "--no-terminal")
+   (list pilish-speak-player-program
+         "--no-config" "--no-terminal"
+         ;; 0.42's built-in media-controls registers on D-Bus per
+         ;; process; the TTS player must not brand the session bus.
+         "--no-media-controls")
    (when pilish-speak-playback-speed
      (list (format "--speed=%g" pilish-speak-playback-speed)))
    (list "-")))
