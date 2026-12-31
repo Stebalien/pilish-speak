@@ -62,8 +62,12 @@ whichever suits the sentence (the voice does not pause on a dash),
 and when a word's pronunciation is ambiguous, prefer a synonym the
 voice cannot misread (live server -> running server, read past
 tense -> said, lead the metal -> nothing if unsure).  When in doubt
-about a substitution's meaning, keep the original word.
-Drop markdown syntax.  Keep the author's wording and
+about a substitution's meaning, keep the original word.  Leave
+text inside quotation marks exactly as written (quoted material is
+being cited, not spoken in your own words) and keep
+their quotation marks.  Drop markdown formatting marks (asterisks,
+backticks, tildes, heading hashes, table pipes), never quotation
+marks.  Keep the author's wording and
 sentence order; only minimally rework a phrase no human would say
 aloud.  You may drop purely mechanical details that carry nothing
 when heard (commit hashes, store paths, URLs),
