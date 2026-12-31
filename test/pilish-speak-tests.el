@@ -526,7 +526,10 @@ forever for data, holding the queue slot until the reply's final clear
               (let ((deadline (+ (float-time) 5)))
                 (while (and (eq done-val 'unset) (< (float-time) deadline))
                   (accept-process-output nil 0.05))
-                (should (eq done-val nil)))))
+                (should (eq done-val nil))
+                ;; BUF must be released by playback, not orphaned: one
+                ;; leak per sentence was the norm.
+                (should-not (buffer-live-p buf)))))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
 (provide 'pilish-speak-tests)

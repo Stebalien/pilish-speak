@@ -255,7 +255,9 @@ mpv's stdin as corrupt audio bytes."
                       (eq proc pilish-speak-player--fetch))
              (if (and (eq (process-status proc) 'exit)
                       (zerop (process-exit-status proc)))
-                 (pilish-speak-player--mpv-play buf done)
+                 (progn
+                   (pilish-speak-player--kill-stderr proc)
+                   (pilish-speak-player--mpv-play buf done))
                (prog1 (pilish-speak-player--finish
                        done (pilish-speak-player--fetch-error proc))
                  (pilish-speak-player--kill-stderr proc))))))))))
@@ -290,7 +292,11 @@ nobody will send, holding the queue slot until the reply ends."
         (process-send-string mpv (with-current-buffer buf
                                    (buffer-string))))
       (if (not fetch)
-          (process-send-eof mpv)
+          (progn
+            (process-send-eof mpv)
+            ;; BUF's bytes are fully copied into the pipe; nothing else
+            ;; owns it once adoption consumed the prepared cons.
+            (when (buffer-live-p buf) (kill-buffer buf)))
         (setq pilish-speak-player--fetch fetch)
         ;; Everything still arriving goes straight to the speaker.
         (set-process-filter
@@ -310,7 +316,8 @@ nobody will send, holding the queue slot until the reply ends."
                        (setq pilish-speak-player--player nil)
                        (when (process-live-p mpv) (delete-process mpv))
                        (pilish-speak-player--finish done err)))
-                   (pilish-speak-player--kill-stderr proc)))))
+                   (pilish-speak-player--kill-stderr proc)
+                   (when (buffer-live-p buf) (kill-buffer buf))))))
           (set-process-sentinel
            fetch
            (lambda (proc _event)
@@ -333,10 +340,13 @@ nobody will send, holding the queue slot until the reply ends."
                   (eq proc pilish-speak-player--fetch))
          (if (and (eq (process-status proc) 'exit)
                   (zerop (process-exit-status proc)))
-             (pilish-speak-player--mpv-play buf done)
+             (progn
+               (pilish-speak-player--kill-stderr proc)
+               (pilish-speak-player--mpv-play buf done))
            (prog1 (pilish-speak-player--finish
                    done (pilish-speak-player--fetch-error proc))
-             (pilish-speak-player--kill-stderr proc))))))))
+             (pilish-speak-player--kill-stderr proc)
+             (when (buffer-live-p buf) (kill-buffer buf)))))))))
 
 (defun pilish-speak-player--mpv-play (buf done)
   "Stream fetched audio in BUF into a new mpv process."
@@ -363,7 +373,8 @@ nobody will send, holding the queue slot until the reply ends."
                           (eq proc pilish-speak-player--player))
                  (pilish-speak-player--finish done nil)))))
       (process-send-string pilish-speak-player--player audio)
-      (process-send-eof pilish-speak-player--player))))
+      (process-send-eof pilish-speak-player--player)
+      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (provide 'pilish-speak-player)
 ;;; pilish-speak-player.el ends here
