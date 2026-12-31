@@ -18,8 +18,7 @@ llama-swap serving Qwen3-TTS.
   (set ~treesit-extra-load-path~ if the grammars are not on the default dir).
 - ~pilish~ (loads the Pi RPC session; this package hooks
   ~pilish-process-event-functions~).
-- ~curl~ and ~mpv~ for the default backend; ~espeak-ng~ as the offline
-  fallback (~pilish-speak-backend~).
+- ~curl~ and ~mpv~.
 
 * Install & use
 

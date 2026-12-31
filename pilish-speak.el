@@ -296,8 +296,7 @@ hooks stay installed while any buffer enables the mode."
   (if (not (pilish-speak-player-available-p))
       (progn
         (display-warning 'pilish-speak
-                         (format "backend %S unavailable (need its binaries)"
-                                 pilish-speak-backend))
+                         "speech backend unavailable (need curl and mpv)")
         nil)
     (add-hook 'pilish-process-event-functions #'pilish-speak--observer)
     (add-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn)

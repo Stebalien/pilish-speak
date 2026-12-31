@@ -5,10 +5,11 @@
 
 ;;; Commentary:
 
-;; Backends per DESIGN.org 6.2: no shell pipelines — Emacs owns each process
-;; so cancellation is a direct `delete-process' (silence <=100ms) and HTTP
-;; status is checked before any byte reaches the player.  Serial pump lives
-;; in `pilish-speak-speak.el'; this module plays exactly one entry at a time.
+;; No shell pipelines (DESIGN.org 6.2): Emacs owns each process so
+;; cancellation is a direct `delete-process' (silence <=100ms) and HTTP
+;; errors are reported before the player dies on corrupt input.  Serial
+;; pump lives in `pilish-speak-speak.el'; this module plays exactly one
+;; entry at a time.
 
 ;;; Code:
 
@@ -17,12 +18,6 @@
 (defgroup pilish-speak-player nil
   "Playback backends for pilish-speak."
   :group 'pilish-speak)
-
-(defcustom pilish-speak-backend 'mpv
-  "Playback backend: `mpv' (server TTS) or `espeak-ng' (local fallback)."
-  :type '(choice (const :tag "TTS server via mpv" mpv)
-                 (const :tag "espeak-ng (no server)" espeak-ng))
-  :group 'pilish-speak-player)
 
 (defcustom pilish-speak-tts-url "http://localhost:8000/v1/audio/speech"
   "OpenAI-compatible TTS endpoint, e.g. llama-swap."
@@ -79,16 +74,12 @@ an unknown-option fatal error.)"
   "Playback rate multiplier for mpv, or nil for 1.0.
 The Qwen3-TTS endpoint rejects a \=`speed\=` request field, but mpv can
 time-stretch locally without shifting pitch, e.g. 1.3 for a brisker
-narration.  Ignored by the espeak backend."
+narration."
   :type '(choice (const :tag "normal" nil) number)
   :group 'pilish-speak-player)
 
-(defcustom pilish-speak-espeak-args nil
-  "Extra arguments for espeak-ng, as a list of strings."
-  :type '(repeat string) :group 'pilish-speak-player)
-
 (defvar pilish-speak-player--fetch nil "Fetching curl process.")
-(defvar pilish-speak-player--player nil "Playing mpv/espeak process.")
+(defvar pilish-speak-player--player nil "Playing mpv process.")
 (defvar pilish-speak-player--buf nil "Fetch output buffer.")
 (defvar pilish-speak-player--prepared nil
   "Prefetched audio as (TEXT . BUFFER), or nil.")
@@ -96,11 +87,8 @@ narration.  Ignored by the espeak backend."
   "Prefetch curl process.")
 
 (defun pilish-speak-player-available-p ()
-  "Non-nil when the selected backend's binaries exist."
-  (pcase pilish-speak-backend
-    ('mpv (and (executable-find "curl") (executable-find "mpv")))
-    ('espeak-ng (executable-find "espeak-ng"))
-    (_ nil)))
+  "Non-nil when curl and mpv are installed."
+  (and (executable-find "curl") (executable-find "mpv")))
 
 (defun pilish-speak-player-stop ()
   "Kill any fetch/player process: immediate silence.
@@ -127,10 +115,8 @@ to drop it."
 
 (defun pilish-speak-player-prepare (text)
   "Prefetch speech for TEXT in the background.
-Replaces any prepared entry for different text.  No-op for backends
-that need no fetch."
-  (when (eq pilish-speak-backend 'mpv)
-    (cond
+Replaces any prepared entry for different text."
+  (cond
      ((and pilish-speak-player--prepared
            (not (string= (car pilish-speak-player--prepared) text)))
       (pilish-speak-player-discard)
@@ -164,32 +150,30 @@ that need no fetch."
         ;; its remaining bytes straight into mpv.
         (process-put proc 'pilish-speak-text text)
         (process-put proc 'pilish-speak-buf buf)
-        (setq pilish-speak-player--prepare-fetch proc))))))
+        (setq pilish-speak-player--prepare-fetch proc)))))
 
 (defun pilish-speak-player-start (text done)
   "Play TEXT; call DONE with nil on success, non-nil error string.
 DONE is always called exactly once unless playback was stopped.
 Uses prefetched results when they match: a finished fetch plays
 from its buffer, an in-flight one is adopted and piped live."
-  (pcase pilish-speak-backend
-    ('espeak-ng (pilish-speak-player--espeak text done))
-    (_ (let ((pf pilish-speak-player--prepare-fetch))
-         (cond
-          ((and pilish-speak-player--prepared
-                (string= (car pilish-speak-player--prepared) text)
-                (buffer-live-p (cdr pilish-speak-player--prepared)))
-           (let ((buf (cdr (prog1 pilish-speak-player--prepared
-                             (setq pilish-speak-player--prepared nil)))))
-             (if pilish-speak-stream-audio
-                 (pilish-speak-player--play-from buf nil done)
-               (pilish-speak-player--mpv-play buf done))))
-          ((and pf (string= (process-get pf 'pilish-speak-text) text))
-           (setq pilish-speak-player--prepare-fetch nil)
-           (if pilish-speak-stream-audio
-               (pilish-speak-player--play-from
-                (process-get pf 'pilish-speak-buf) pf done)
-             (pilish-speak-player--await-and-play pf done)))
-          (t (pilish-speak-player--mpv text done)))))))
+  (let ((pf pilish-speak-player--prepare-fetch))
+    (cond
+     ((and pilish-speak-player--prepared
+           (string= (car pilish-speak-player--prepared) text)
+           (buffer-live-p (cdr pilish-speak-player--prepared)))
+      (let ((buf (cdr (prog1 pilish-speak-player--prepared
+                        (setq pilish-speak-player--prepared nil)))))
+        (if pilish-speak-stream-audio
+            (pilish-speak-player--play-from buf nil done)
+          (pilish-speak-player--mpv-play buf done))))
+     ((and pf (string= (process-get pf 'pilish-speak-text) text))
+      (setq pilish-speak-player--prepare-fetch nil)
+      (if pilish-speak-stream-audio
+          (pilish-speak-player--play-from
+           (process-get pf 'pilish-speak-buf) pf done)
+        (pilish-speak-player--await-and-play pf done)))
+     (t (pilish-speak-player--mpv text done)))))
 
 (defun pilish-speak-player--finish (done error)
   "Run DONE with ERROR unless DONE is nil; clear process refs."
@@ -387,17 +371,6 @@ nobody will send, holding the queue slot until the reply ends."
                  (pilish-speak-player--finish done nil)))))
       (process-send-string pilish-speak-player--player audio)
       (process-send-eof pilish-speak-player--player))))
-
-(defun pilish-speak-player--espeak (text done)
-  "Speak TEXT with espeak-ng (single process, same kill story)."
-  (setq pilish-speak-player--player
-        (make-process
-         :name "pilish-speak-espeak"
-         :noquery t
-         :command (append (list "espeak-ng")
-                          pilish-speak-espeak-args (list text))
-         :sentinel
-         (lambda (_proc _event) (pilish-speak-player--finish done nil)))))
 
 (provide 'pilish-speak-player)
 ;;; pilish-speak-player.el ends here
