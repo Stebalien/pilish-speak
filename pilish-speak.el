@@ -58,10 +58,6 @@
   "Seconds between router flushes (parses happen here, not in the filter)."
   :type 'float :group 'pilish-speak)
 
-(defcustom pilish-speak-barge-resume 3
-  "Seconds of input idleness after which paused playback resumes."
-  :type 'number :group 'pilish-speak)
-
 (defvar pilish-speak--active-routers nil
   "All live routers; for teardown and flush scheduling.")
 
@@ -69,7 +65,6 @@
   "Routers with new data since the last flush.")
 
 (defvar pilish-speak--flush-timer nil)
-(defvar pilish-speak--resume-timer nil)
 
 (defun pilish-speak--session (proc)
   "Unique session identity for PROC, minted once per process object.
@@ -261,10 +256,6 @@ overrides it."
   (when pilish-speak--flush-timer
     (cancel-timer pilish-speak--flush-timer)
     (setq pilish-speak--flush-timer nil))
-  (when pilish-speak--resume-timer
-    (cancel-timer pilish-speak--resume-timer)
-    (setq pilish-speak--resume-timer nil))
-  (setq pilish-speak--paused nil)
   (pilish-speak-clear)
   (pilish-speak-player-stop)
   (pilish-speak-player-discard))
@@ -287,7 +278,6 @@ hooks stay installed while any buffer enables the mode."
     (unless (pilish-speak--any-enabled-p)
       (remove-hook 'pilish-process-event-functions #'pilish-speak--observer)
       (remove-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn)
-      (remove-hook 'post-command-hook #'pilish-speak--barge)
       (pilish-speak--teardown-all))))
 
 ;;;###autoload
@@ -309,26 +299,7 @@ hooks stay installed while any buffer enables the mode."
         nil)
     (add-hook 'pilish-process-event-functions #'pilish-speak--observer)
     (add-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn)
-    (add-hook 'post-command-hook #'pilish-speak--barge)
     t))
-
-;;;; Barge-in (DESIGN.org 7: pause on input, idle resume only).
-
-(defun pilish-speak--barge ()
-  "Pause playback when typing in a pilish input buffer."
-  (when (and (pilish-speak--any-enabled-p)
-             (derived-mode-p 'pilish-input-mode)
-             (memq this-command
-                   '(self-insert-command org-self-insert-command)))
-    (setq pilish-speak--paused t)
-    (when pilish-speak--resume-timer
-      (cancel-timer pilish-speak--resume-timer))
-    (setq pilish-speak--resume-timer
-          (run-at-time pilish-speak-barge-resume nil
-                       (lambda ()
-                         (setq pilish-speak--resume-timer nil
-                               pilish-speak--paused nil)
-                         (pilish-speak--pump))))))
 
 (provide 'pilish-speak)
 ;;; pilish-speak.el ends here

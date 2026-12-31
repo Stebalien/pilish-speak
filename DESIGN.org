@@ -282,11 +282,10 @@ spoken in the assistant's voice.
 - Toggle ON mid-reply (rev#16): per-router ~armed-at~ = buffer end at enable;
   nothing already streamed is replayed; only post-enable deltas speak.
   Enabling between messages simply speaks the next message.
-- Barge-in [v1] (rev#13): pause on any input in pilish input buffers
-  (post-command idle timer, not pre-command hacks); RESUME ONLY on idle for
-  ~pilish-speak-barge-resume~ seconds (default 3). No "resume at next
-  sentence" — it resumed over the user's typing. Sending a prompt: session-
-  tagged clear (§6.1). [open] ducking vs pause.
+- Barge-in (rev#13): REMOVED.  Pausing the pump from `post-command-hook'
+  misfired in practice and the feature was never requested; typing no
+  longer affects playback.  Sending a prompt still clears via session tag
+  (§6.1); ~pilish-speak-stop~ is the manual silence.
 
 * 8. Config surface
 
@@ -301,7 +300,6 @@ spoken in the assistant's voice.
 | pilish-speak-summary-model | session model | used when tier = model |
 | pilish-speak-summary-max-chars | 220 | injection cap (§5) |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |
-| pilish-speak-barge-resume | 3 | seconds |
 | pilish-speak-announcement-templates | alist | §4 policy |
 
 * 9. Privacy, safety, trust

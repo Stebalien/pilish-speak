@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; Cleans markdown for speech, owns the single global FIFO of session-tagged
-;; entries (DESIGN.org 6.1), the serial pump, pause/resume, and slot
+;; entries (DESIGN.org 6.1), the serial pump, and slot
 ;; replacement for table descriptions.  The player backend is swappable via
 ;; `pilish-speak-player-start-function' (tests fake it).
 
@@ -20,9 +20,6 @@ Each entry is a plist :id :session :text.  Newest at the end.")
 
 (defvar pilish-speak--playing nil
   "Entry currently being played, or nil.")
-
-(defvar pilish-speak--paused nil
-  "Non-nil while barge-in pauses playback.")
 
 (defvar pilish-speak--next-id 0
   "Slot id counter.")
@@ -124,9 +121,8 @@ was dropped otherwise)."
 ;;;; Pump.
 
 (defun pilish-speak--pump ()
-  "Start the next queued entry if idle and not paused."
+  "Start the next queued entry if idle."
   (when (and (not pilish-speak--playing)
-             (not pilish-speak--paused)
              pilish-speak-queue)
     (let ((entry (pop pilish-speak-queue)))
       (setq pilish-speak--playing entry)

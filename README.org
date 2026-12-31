@@ -39,9 +39,7 @@ one pilish chat, and the mode-line shows 🔊 where it is on.
 ~global-pilish-speak-mode~ turns it on in every (future) chat buffer;
 ~M-x pilish-speak-mode~ inside one chat then overrides that locally,
 so you can mute individual chats (muting drops that chat's queued
-speech immediately).  Typing into the input buffer pauses playback
-(barge-in); speech resumes after ~pilish-speak-barge-resume~ seconds
-of quiet.
+speech immediately).
 
 ** Delivery style
 
