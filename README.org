@@ -36,8 +36,24 @@ llama-swap serving Qwen3-TTS.
 
 ~pilish-speak-mode~ is global and persistent: turn it on once and every
 assistant reply in every pilish session is spoken until you turn it off.
-Typing into the chat buffer pauses playback (barge-in); speech resumes after
-~pilish-speak-barge-resume~ seconds of quiet.
+Typing into the chat buffer pauses playback (barge-in); speech resumes
+after ~pilish-speak-barge-resume~ seconds of quiet.
+
+** Delivery style
+
+Every sentence is a separate generation, so prosody varies per sentence
+by default.  Two knobs tame it; a fixed ~seed~ is honored by gufo
+(verified byte-identical output), and ~temperature~ is sent to both the
+main and prosody ("subtalker") samplers:
+
+#+begin_src elisp
+(setq pilish-speak-tts-seed 42          ; steady prosody across sentences
+      pilish-speak-tts-temperature 0.5) ; lower = flatter, calmer
+;; Optional style hint (variant-dependent; VoiceDesign is built for it):
+;; (setq pilish-speak-tts-instructions "Speak in a calm, steady tone.")
+#+end_src
+
+~M-x pilish-speak-stop~ kills whatever is queued and playing.
 
 Note: Qwen3-TTS requires a ~voice~ speaker (baked into the checkpoint) and
 rejects any ~speed~ other than 1.0.

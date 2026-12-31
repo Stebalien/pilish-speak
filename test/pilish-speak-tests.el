@@ -372,6 +372,24 @@ Elisp; the observer once muted every reply tail this way."
                 (should-not (member "Tail sentence." (funcall texts))))))
         (delete-process proc)))))
 
+(ert-deftest pilish-speak-curl-command-style-params ()
+  "Seed, temperature, and instructions ride only when configured."
+  (let ((pilish-speak-tts-seed 42)
+        (pilish-speak-tts-temperature 0.5)
+        (pilish-speak-tts-instructions "Calm."))
+    (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
+      (should (string-search "\"seed\":42" body))
+      (should (string-search "\"temperature\":0.5" body))
+      (should (string-search "\"subtalker_temperature\":0.5" body))
+      (should (string-search "\"instructions\":\"Calm.\"" body))))
+  (let ((pilish-speak-tts-seed nil)
+        (pilish-speak-tts-temperature nil)
+        (pilish-speak-tts-instructions nil))
+    (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
+      (should-not (string-search "seed" body))
+      (should-not (string-search "temperature" body))
+      (should-not (string-search "instructions" body)))))
+
 (ert-deftest pilish-speak-session-tag-survives-name-reuse ()
   "A process reusing a dead session's name must not inherit its queue.
 Session identity is per process object; deriving it from the process

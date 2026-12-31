@@ -25,7 +25,7 @@
   :group 'pilish-speak-player)
 
 (defcustom pilish-speak-tts-url "http://localhost:8000/v1/audio/speech"
-  "OpenAI-compatible \=/v1/audio/speech endpoint (e.g. llama-swap)."
+  "OpenAI-compatible TTS endpoint, e.g. llama-swap."
   :type 'string :group 'pilish-speak-player)
 
 (defcustom pilish-speak-tts-model "qwen3-tts"
@@ -39,6 +39,29 @@ Qwen3-TTS CustomVoice speakers are baked into the checkpoint; the
 server rejects requests without a valid voice."
   :type 'string :group 'pilish-speak-player)
 
+(defcustom pilish-speak-tts-temperature nil
+  "Sampling temperature for the speech endpoint, or nil for server default.
+Lower (e.g. 0.4-0.6) means flatter, less dramatic delivery; the
+prosody sub-model follows via `subtalker_temperature'."
+  :type '(choice (const :tag "server default" nil) number)
+  :group 'pilish-speak-player)
+
+(defcustom pilish-speak-tts-seed nil
+  "Fixed generation seed for the speech endpoint, or nil to vary.
+The endpoint honors the seed (verified: same seed, same bytes), so a
+fixed value makes prosody consistent across sentences.  Combine with
+a lowered temperature for a calmer, steadier voice."
+  :type '(choice (const :tag "random per request" nil) natural)
+  :group 'pilish-speak-player)
+
+(defcustom pilish-speak-tts-instructions nil
+  "Free-form style instructions for the endpoint, or nil.
+Effect depends on the served variant: Qwen3-TTS VoiceDesign is built
+for these; CustomVoice speakers accept them but bake most style into
+weights.  Example: \"Speak in a calm, steady, conversational tone.\""
+  :type '(choice (const :tag "none" nil) string)
+  :group 'pilish-speak-player)
+
 (defcustom pilish-speak-tts-timeout 120
   "Seconds to wait for a speech response.
 Cold llama-swap swaps can push first-audio latency well past 30s."
@@ -49,7 +72,7 @@ Cold llama-swap swaps can push first-audio latency well past 30s."
   :type 'string :group 'pilish-speak-player)
 
 (defcustom pilish-speak-espeak-args nil
-  "Extra arguments for espeak-ng (e.g. \\=\"-v pt\\\")."
+  "Extra arguments for espeak-ng, as a list of strings."
   :type '(repeat string) :group 'pilish-speak-player)
 
 (defvar pilish-speak-player--fetch nil "Fetching curl process.")
@@ -154,11 +177,22 @@ DONE is always called exactly once unless playback was stopped."
         pilish-speak-tts-url
         "--header" "Content-Type: application/json"
         "--data"
-        (json-encode `((model . ,(or pilish-speak-tts-model "tts-1"))
-                       (input . ,text)
-                       (voice . ,(or pilish-speak-voice "default"))
-                       (response_format .
-                        ,(or pilish-speak-response-format "wav"))))))
+        (json-encode
+         (append
+          `((model . ,(or pilish-speak-tts-model "tts-1"))
+            (input . ,text)
+            (voice . ,(or pilish-speak-voice "default"))
+            (response_format .
+             ,(or pilish-speak-response-format "wav")))
+          (when pilish-speak-tts-temperature
+            (list (cons 'temperature pilish-speak-tts-temperature)
+                  (cons 'subtalker_temperature
+                        pilish-speak-tts-temperature)))
+          (when pilish-speak-tts-seed
+            (list (cons 'seed pilish-speak-tts-seed)))
+          (when pilish-speak-tts-instructions
+            (list (cons 'instructions
+                        pilish-speak-tts-instructions)))))))
 
 (defun pilish-speak-player--mpv (text done)
   "Fetch TEXT as speech, then feed the bytes to a fresh mpv stdin."
