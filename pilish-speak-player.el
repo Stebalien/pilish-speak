@@ -41,14 +41,6 @@ fixed value makes prosody consistent across sentences."
   :type '(choice (const :tag "random per request" nil) natural)
   :group 'pilish-speak-player)
 
-(defcustom pilish-speak-tts-instructions nil
-  "Free-form style instructions for the endpoint, or nil.
-Effect depends on the served variant: Qwen3-TTS VoiceDesign is built
-for these; CustomVoice speakers accept them but bake most style into
-weights.  Example: \"Speak in a calm, steady, conversational tone.\""
-  :type '(choice (const :tag "none" nil) string)
-  :group 'pilish-speak-player)
-
 (defcustom pilish-speak-playback-speed nil
   "Playback rate multiplier for mpv, or nil for 1.0.
 The Qwen3-TTS endpoint rejects a \=`speed\=` request field, but mpv can
@@ -106,32 +98,32 @@ NEXT never got prefetched once any other fetch was in flight."
     nil)
    (t
     (pilish-speak-player-discard)
-      (let* ((buf (generate-new-buffer " *pilish-speak-prepare*"))
-             (proc
-              (make-process
-               :name "pilish-speak-prepare"
-               :buffer buf
-               :coding 'binary
-               :noquery t
-               :connection-type 'pipe
-               :command (pilish-speak-player--curl-command text)
-               :sentinel
-               (lambda (proc _event)
-                 (when (and (memq (process-status proc) '(exit signal))
-                            (eq proc pilish-speak-player--prepare-fetch))
-                   (setq pilish-speak-player--prepare-fetch nil)
-                   (if (and (eq (process-status proc) 'exit)
-                            (zerop (process-exit-status proc))
-                            (buffer-live-p buf)
-                            (> (buffer-size buf) 0))
-                       (setq pilish-speak-player--prepared
-                             (cons text buf))
-                     (when (buffer-live-p buf) (kill-buffer buf))))))))
-        ;; Attributes let `start' adopt an in-flight prefetch and pipe
-        ;; its remaining bytes straight into mpv.
-        (process-put proc 'pilish-speak-text text)
-        (process-put proc 'pilish-speak-buf buf)
-        (setq pilish-speak-player--prepare-fetch proc)))))
+    (let* ((buf (generate-new-buffer " *pilish-speak-prepare*"))
+           (proc
+            (make-process
+             :name "pilish-speak-prepare"
+             :buffer buf
+             :coding 'binary
+             :noquery t
+             :connection-type 'pipe
+             :command (pilish-speak-player--curl-command text)
+             :sentinel
+             (lambda (proc _event)
+               (when (and (memq (process-status proc) '(exit signal))
+                          (eq proc pilish-speak-player--prepare-fetch))
+                 (setq pilish-speak-player--prepare-fetch nil)
+                 (if (and (eq (process-status proc) 'exit)
+                          (zerop (process-exit-status proc))
+                          (buffer-live-p buf)
+                          (> (buffer-size buf) 0))
+                     (setq pilish-speak-player--prepared
+                           (cons text buf))
+                   (when (buffer-live-p buf) (kill-buffer buf))))))))
+      ;; Attributes let `start' adopt an in-flight prefetch and pipe
+      ;; its remaining bytes straight into mpv.
+      (process-put proc 'pilish-speak-text text)
+      (process-put proc 'pilish-speak-buf buf)
+      (setq pilish-speak-player--prepare-fetch proc)))))
 
 (defun pilish-speak-player-start (text done)
   "Play TEXT; call DONE with nil on success, non-nil error string.
@@ -209,10 +201,7 @@ early exits; diagnostics go to the stderr buffer instead."
             (response_format . "pcm")
             (stream_format . "audio"))
           (when pilish-speak-tts-seed
-            (list (cons 'seed pilish-speak-tts-seed)))
-          (when pilish-speak-tts-instructions
-            (list (cons 'instructions
-                        pilish-speak-tts-instructions)))))))
+            (list (cons 'seed pilish-speak-tts-seed)))))))
 
 (defun pilish-speak-player--fetch-error (proc)
   "Human-readable failure for fetch PROC, including its stderr line."

@@ -433,18 +433,14 @@ Elisp; the observer once muted every reply tail this way."
                 (should-not (member "Tail sentence." (funcall texts))))))
         (delete-process proc)))))
 
-(ert-deftest pilish-speak-curl-command-style-params ()
-  "Seed and instructions ride only when configured."
-  (let ((pilish-speak-tts-seed 42)
-        (pilish-speak-tts-instructions "Calm."))
+(ert-deftest pilish-speak-curl-command-seed-param ()
+  "Seed rides only when configured."
+  (let ((pilish-speak-tts-seed 42))
     (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
-      (should (string-search "\"seed\":42" body))
-      (should (string-search "\"instructions\":\"Calm.\"" body))))
-  (let ((pilish-speak-tts-seed nil)
-        (pilish-speak-tts-instructions nil))
+      (should (string-search "\"seed\":42" body))))
+  (let ((pilish-speak-tts-seed nil))
     (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
-      (should-not (string-search "seed" body))
-      (should-not (string-search "instructions" body)))))
+      (should-not (string-search "seed" body)))))
 
 (ert-deftest pilish-speak-curl-command-streaming ()
   "Requests PCM, the endpoint's only truly streaming format.
@@ -607,7 +603,6 @@ forever for data, holding the queue slot until the reply's final clear
   (let ((pilish-speak-normalize-function nil)
         (pilish-speak-normalize--queue nil)
         (pilish-speak-normalize--active nil)
-        (pilish-speak-normalize--busy nil)
         (out nil))
     (pilish-speak-normalize-request 's "raw text" (lambda (x) (push x out)))
     (should (equal out '("raw text")))))
@@ -616,11 +611,10 @@ forever for data, holding the queue slot until the reply's final clear
   "One rewrite at a time; releases arrive in request order."
   (let ((pilish-speak-normalize--queue nil)
         (pilish-speak-normalize--active nil)
-        (pilish-speak-normalize--busy nil)
         (seen '())
         (callbacks '()))
     (setq pilish-speak-normalize-function
-          (lambda (text on-done _req)
+          (lambda (text on-done)
             (push (cons text on-done) callbacks)))
     (unwind-protect
         (progn
@@ -642,11 +636,10 @@ forever for data, holding the queue slot until the reply's final clear
   "A cleared session never hears from an in-flight or queued rewrite."
   (let ((pilish-speak-normalize--queue nil)
         (pilish-speak-normalize--active nil)
-        (pilish-speak-normalize--busy nil)
         (seen '())
         (callbacks '()))
     (setq pilish-speak-normalize-function
-          (lambda (text on-done _req)
+          (lambda (text on-done)
             (push (cons text on-done) callbacks)))
     (unwind-protect
         (progn

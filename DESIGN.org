@@ -308,7 +308,6 @@ config):
 | pilish-speak-tts-model | "qwen3-tts" | model id |
 | pilish-speak-voice | "ryan" | baked-in speaker |
 | pilish-speak-tts-seed | nil | fixed seed => steady prosody |
-| pilish-speak-tts-instructions | nil | style hint, variant-dependent |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
 | pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |

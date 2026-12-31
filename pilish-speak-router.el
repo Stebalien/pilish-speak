@@ -30,9 +30,9 @@ gets (KIND DESC)."
 
 (defcustom pilish-speak-chunk-by 'sentence
   "Granularity of spoken entries.
-\\<sentence>\\: cut settled prose at sentence boundaries; speech starts
+`sentence': cut settled prose at sentence boundaries; speech starts
 while the paragraph is still streaming.
-\\<paragraph>\\: one entry per settled paragraph; nothing of a live
+`paragraph': one entry per settled paragraph; nothing of a live
 paragraph speaks until it settles.  Fewer, longer TTS requests --
 try which reads more naturally for code-heavy replies."
   :type '(choice (const sentence) (const paragraph))
@@ -338,6 +338,19 @@ With WITHIN, first descend into WITHIN children and collect TYPE there."
    ((equal type "html_block") "Some embedded HTML content.")
    (t nil)))
 
+(defun pilish-speak-router--greedy-pack (items max-chars)
+  "Join ITEMS with spaces into pieces of at most MAX-CHARS each.
+Empty items are dropped; an item longer than MAX-CHARS stands alone.
+Greediness keeps pieces as large as the limit allows."
+  (let ((pieces nil) (cur ""))
+    (dolist (item (remove "" (mapcar #'string-trim items)))
+      (if (and (> (length cur) 0)
+               (> (+ (length cur) 1 (length item)) max-chars))
+          (progn (push cur pieces) (setq cur item))
+        (setq cur (if (string-empty-p cur) item (concat cur " " item)))))
+    (unless (string-empty-p cur) (push cur pieces))
+    (nreverse pieces)))
+
 (defun pilish-speak-router--fit-paragraph (text max-chars)
   "Return LIST OF pieces for TEXT, none longer than MAX-CHARS.
 Short text is returned whole: paragraph prosody wants one entry.
@@ -349,37 +362,19 @@ a single sentence exceeding MAX-CHARS is hard-split at spaces."
                    text pilish-speak--min-sentence-chars))
            ;; The splitter parks unterminated tails in REST; a size
            ;; guard must speak every byte it was handed.
-           (sentences (append (car parts)
-                              (let ((r (cdr parts)))
-                                (when (and r (> (length (string-trim r)) 0))
-                                  (list r)))))
-           (pieces nil)
-           (cur ""))
-      (dolist (sentence (mapcar #'string-trim sentences))
-        (dolist (part (pilish-speak-router--hard-split sentence max-chars))
-          (if (and (> (length cur) 0)
-                   (> (+ (length cur) 1 (length part)) max-chars))
-              (progn (push cur pieces) (setq cur part))
-            (setq cur (if (string-empty-p cur) part
-                        (concat cur " " part))))))
-      (when (> (length cur) 0) (push cur pieces))
-      (nreverse pieces))))
+           (sentences (append (car parts) (list (or (cdr parts) "")))))
+      (pilish-speak-router--greedy-pack
+       (mapcan (lambda (sentence) (pilish-speak-router--hard-split
+                                   sentence max-chars))
+               sentences)
+       max-chars))))
 
 (defun pilish-speak-router--hard-split (text max-chars)
   "Split TEXT at spaces into pieces of at most MAX-CHARS each."
   (if (<= (length text) max-chars)
       (list text)
-    (let ((words (split-string text "[ \f\t]+" t))
-          (pieces nil)
-          (cur ""))
-      (dolist (word words)
-        (cond
-         ((string-empty-p cur) (setq cur word))
-         ((> (+ (length cur) 1 (length word)) max-chars)
-          (push cur pieces) (setq cur word))
-         (t (setq cur (concat cur " " word)))))
-      (when (> (length cur) 0) (push cur pieces))
-      (nreverse pieces))))
+    (pilish-speak-router--greedy-pack
+     (split-string text "[ \f\t]+" t) max-chars)))
 
 (provide 'pilish-speak-router)
 ;;; pilish-speak-router.el ends here

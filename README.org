@@ -48,8 +48,6 @@ byte-identical output):
 
 #+begin_src elisp
 (setq pilish-speak-tts-seed 42)         ; steady prosody across sentences
-;; Optional style hint (variant-dependent; VoiceDesign is built for it):
-;; (setq pilish-speak-tts-instructions "Speak in a calm, steady tone.")
 ;; Speaking rate: the endpoint rejects speed != 1.0, so mpv stretches
 ;; locally (pitch preserved):
 ;; (setq pilish-speak-playback-speed 1.35)
