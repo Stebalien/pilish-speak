@@ -42,7 +42,9 @@ server rejects requests without a valid voice."
 (defcustom pilish-speak-tts-temperature nil
   "Sampling temperature for the speech endpoint, or nil for server default.
 Lower (e.g. 0.4-0.6) means flatter, less dramatic delivery; the
-prosody sub-model follows via `subtalker_temperature'."
+prosody sub-model follows via `subtalker_temperature'.  Keep nil unless
+your backend is known to like it: some variants reject non-1.0 values,
+and qwen3-tts-base measured over 60s per sentence (vs under 2s) at 0.1."
   :type '(choice (const :tag "server default" nil) number)
   :group 'pilish-speak-player)
 

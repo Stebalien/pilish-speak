@@ -114,6 +114,11 @@ was dropped otherwise)."
   ;; backend generating audio nothing will ever play; orphaned requests pile
   ;; up and starve the live queue for minutes.
   (unless pilish-speak-queue
+    (pilish-speak-player-discard))
+  ;; A prefetch for a cleared entry would otherwise keep the serialized TTS
+  ;; backend generating audio nothing will ever play; orphaned requests pile
+  ;; up and starve the live queue for minutes.
+  (unless pilish-speak-queue
     (pilish-speak-player-discard)))
 
 ;;;; Pump.

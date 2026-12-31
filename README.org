@@ -47,12 +47,13 @@ of quiet.
 
 Every sentence is a separate generation, so prosody varies per sentence
 by default.  Two knobs tame it; a fixed ~seed~ is honored by gufo
-(verified byte-identical output), and ~temperature~ is sent to both the
-main and prosody ("subtalker") samplers:
+(verified byte-identical output); ~temperature~ (sent to both the main and
+prosody "subtalker" samplers) is best left nil — some variants stall for
+minutes on non-default values, so set it only if your backend is known
+to handle it:
 
 #+begin_src elisp
-(setq pilish-speak-tts-seed 42          ; steady prosody across sentences
-      pilish-speak-tts-temperature 0.5) ; lower = flatter, calmer
+(setq pilish-speak-tts-seed 42)         ; steady prosody across sentences
 ;; Optional style hint (variant-dependent; VoiceDesign is built for it):
 ;; (setq pilish-speak-tts-instructions "Speak in a calm, steady tone.")
 ;; Speaking rate: the endpoint rejects speed != 1.0, so mpv stretches
