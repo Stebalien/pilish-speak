@@ -1,0 +1,142 @@
+;;; pilish-speak-player.el --- fetch-then-play TTS backends -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Steven Allen
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Backends per DESIGN.org 6.2: no shell pipelines — Emacs owns each process
+;; so cancellation is a direct `delete-process' (silence <=100ms) and HTTP
+;; status is checked before any byte reaches the player.  Serial pump lives
+;; in `pilish-speak-speak.el'; this module plays exactly one entry at a time.
+
+;;; Code:
+
+(require 'json)
+
+(defgroup pilish-speak-player nil
+  "Playback backends for pilish-speak."
+  :group 'pilish-speak)
+
+(defcustom pilish-speak-backend 'mpv
+  "Playback backend: `mpv' (server TTS) or `espeak-ng' (local fallback)."
+  :type '(choice (const :tag "TTS server via mpv" mpv)
+                 (const :tag "espeak-ng (no server)" espeak-ng))
+  :group 'pilish-speak-player)
+
+(defcustom pilish-speak-tts-url "http://localhost:8000/v1/audio/speech"
+  "OpenAI-compatible speech endpoint."
+  :type 'string :group 'pilish-speak-player)
+
+(defcustom pilish-speak-tts-model "tts-1"
+  "Model id for the speech endpoint."
+  :type 'string :group 'pilish-speak-player)
+
+(defcustom pilish-speak-voice "af_heart"
+  "Voice id for the speech endpoint."
+  :type 'string :group 'pilish-speak-player)
+
+(defcustom pilish-speak-response-format "wav"
+  "Response audio format requested from the endpoint."
+  :type 'string :group 'pilish-speak-player)
+
+(defcustom pilish-speak-espeak-args nil
+  "Extra arguments for espeak-ng (e.g. \\=\"-v pt\\\")."
+  :type '(repeat string) :group 'pilish-speak-player)
+
+(defvar pilish-speak-player--fetch nil "Fetching curl process.")
+(defvar pilish-speak-player--player nil "Playing mpv/espeak process.")
+(defvar pilish-speak-player--buf nil "Fetch output buffer.")
+
+(defun pilish-speak-player-available-p ()
+  "Non-nil when the selected backend's binaries exist."
+  (pcase pilish-speak-backend
+    ('mpv (and (executable-find "curl") (executable-find "mpv")))
+    ('espeak-ng (executable-find "espeak-ng"))
+    (_ nil)))
+
+(defun pilish-speak-player-stop ()
+  "Kill any fetch/player process: immediate silence."
+  (dolist (p (list pilish-speak-player--fetch pilish-speak-player--player))
+    (when (and p (process-live-p p)) (delete-process p)))
+  (setq pilish-speak-player--fetch nil
+        pilish-speak-player--player nil)
+  (when (and pilish-speak-player--buf (buffer-live-p pilish-speak-player--buf))
+    (kill-buffer pilish-speak-player--buf))
+  (setq pilish-speak-player--buf nil))
+
+(defun pilish-speak-player-start (text done)
+  "Play TEXT; call DONE with nil on success, non-nil error string.
+DONE is always called exactly once unless playback was stopped."
+  (pcase pilish-speak-backend
+    ('espeak-ng (pilish-speak-player--espeak text done))
+    (_ (pilish-speak-player--mpv text done))))
+
+(defun pilish-speak-player--finish (done error)
+  "Run DONE with ERROR unless DONE is nil; clear process refs."
+  (setq pilish-speak-player--fetch nil
+        pilish-speak-player--player nil
+        pilish-speak-player--buf nil)
+  (when done (funcall done error)))
+
+(defun pilish-speak-player--mpv (text done)
+  "Fetch TEXT as speech, then feed the bytes to a fresh mpv stdin."
+  (let ((buf (generate-new-buffer " *pilish-speak-fetch*")))
+    (setq pilish-speak-player--buf buf)
+    (let ((json-encoding-pretty-print nil)
+          (body (json-encode `((model . ,(or pilish-speak-tts-model "tts-1"))
+                               (input . ,text)
+                               (voice . ,(or pilish-speak-voice "default"))
+                               (response_format .
+                                ,(or pilish-speak-response-format "wav"))))))
+      (setq pilish-speak-player--fetch
+            (make-process
+             :name "pilish-speak-fetch"
+             :buffer buf
+             :coding 'binary
+             :noquery t
+             :command (list "curl" "--silent" "--show-error" "--fail"
+                            "--max-time" "30" pilish-speak-tts-url
+                            "--header" "Content-Type: application/json"
+                            "--data" body)
+             :sentinel
+             (lambda (proc _event)
+               (when (and (eq (process-status proc) 'exit)
+                          (eq proc pilish-speak-player--fetch))
+                 (if (zerop (process-exit-status proc))
+                     (pilish-speak-player--mpv-play buf done)
+                   (pilish-speak-player--finish
+                    done (format "TTS fetch failed (curl %d)"
+                                 (process-exit-status proc)))))))))))
+
+(defun pilish-speak-player--mpv-play (buf done)
+  "Stream fetched audio in BUF into a new mpv process."
+  (if (not (buffer-live-p buf))
+      (pilish-speak-player--finish done "fetch buffer gone")
+    (let ((audio (with-current-buffer buf (buffer-string))))
+      (setq pilish-speak-player--player
+            (make-process
+             :name "pilish-speak-mpv"
+             :noquery t
+             :coding 'binary
+             :connection-type 'pipe
+             :command (list "mpv" "--really-quiet" "--no-terminal" "-")
+             :sentinel
+             (lambda (_proc _event)
+               (pilish-speak-player--finish done nil))))
+      (process-send-string pilish-speak-player--player audio)
+      (process-send-eof pilish-speak-player--player))))
+
+(defun pilish-speak-player--espeak (text done)
+  "Speak TEXT with espeak-ng (single process, same kill story)."
+  (setq pilish-speak-player--player
+        (make-process
+         :name "pilish-speak-espeak"
+         :noquery t
+         :command (append (list "espeak-ng")
+                          pilish-speak-espeak-args (list text))
+         :sentinel
+         (lambda (_proc _event) (pilish-speak-player--finish done nil)))))
+
+(provide 'pilish-speak-player)
+;;; pilish-speak-player.el ends here

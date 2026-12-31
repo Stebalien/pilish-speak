@@ -1,0 +1,345 @@
+;;; pilish-speak-tests.el --- batch ert tests -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Steven Allen
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Run with:
+;;   PILISH_SPEAK_TS_DIR=<dir with libtree-sitter-markdown.so> \
+;;   emacs -Q --batch -L . -l test/pilish-speak-tests.el \
+;;         -f ert-run-tests-batch-and-exit
+
+;;; Code:
+
+(require 'ert)
+(require 'json)
+(require 'pilish-speak)
+
+(defconst pilish-speak-tests--root
+  (locate-file "pilish-speak-router.el"
+               load-path
+               load-file-rep-suffixes)
+  "Absolute path of pilish-speak-router.el, resolved at load time.")
+
+(when-let* ((dir (getenv "PILISH_SPEAK_TS_DIR")))
+  (add-to-list 'treesit-extra-load-path dir))
+
+(when (< (length treesit-extra-load-path) 1)
+  ;; Helpful defaults on this machine's Nix system.
+  (dolist (dir '("/run/current-system/sw/lib" "~/.cache/emacs/tree-sitter"))
+    (add-to-list 'treesit-extra-load-path dir)))
+
+(defun pilish-speak-tests--grammar-p ()
+  "Non-nil when the markdown grammar can be loaded here."
+  (treesit-language-available-p 'markdown))
+
+;;;; Harness.
+
+(defvar pilish-speak-tests--heard nil
+  "Reversed utterances recorded by the fake player.")
+
+(defun pilish-speak-tests--fake-player (text done)
+  "Record TEXT; complete instantly.  Implements the player interface."
+  (push text pilish-speak-tests--heard)
+  (funcall done nil))
+
+(defmacro pilish-speak-tests--with-pipeline (&rest body)
+  "Run BODY with a hermetic speak pipeline (fake player, fresh state)."
+  (declare (indent 0))
+  `(let ((pilish-speak-mode t)
+         (pilish-speak-player-start-function
+          #'pilish-speak-tests--fake-player)
+         (pilish-speak-player-stop-function #'ignore)
+         (pilish-speak--active-routers nil)
+         (pilish-speak--dirty nil)
+         (pilish-speak--flush-timer nil)
+         (pilish-speak--resume-timer nil)
+         (pilish-speak--paused nil)
+         (pilish-speak--playing nil)
+         (pilish-speak-queue nil)
+         (pilish-speak--next-id 0)
+         (pilish-speak-tests--heard nil))
+     ,@body))
+
+(defun pilish-speak-tests--proc (name)
+  "A live dummy process named NAME (routers are process-keyed)."
+  (start-process name nil "sleep" "300"))
+
+(defun pilish-speak-tests--stream (proc text &optional chunks)
+  "Send TEXT as one assistant message on PROC in CHUNKS deltas."
+  (pilish-speak--observer
+   proc (list :type "message_start"
+              :message (list :role "assistant" :content [])))
+  (let ((size (or chunks (max 1 (length text))))
+        (pos 0))
+    (while (< pos (length text))
+      (let ((end (min (length text) (+ pos size))))
+        (pilish-speak--observer
+         proc
+         (list :type "message_update"
+               :assistantMessageEvent
+               (list :type "text_delta" :contentIndex 0
+                     :delta (substring text pos end))))
+        (setq pos end))))
+  ;; No text_end: exercise the guaranteed message_end boundary.
+  (pilish-speak-tests--message-end proc text))
+
+(defun pilish-speak-tests--message-end (proc text)
+  "Close the assistant message on PROC whose single text block is TEXT."
+  (pilish-speak--observer
+   proc (list :type "message_end"
+              :message (list :role "assistant"
+                             :content (vector
+                                       (list :type "text" :text text))))))
+
+(defun pilish-speak-tests--partial (proc text)
+  "Message-start plus one text_delta of TEXT on PROC; no boundary."
+  (pilish-speak--observer
+   proc (list :type "message_start"
+              :message (list :role "assistant" :content [])))
+  (pilish-speak--observer
+   proc (list :type "message_update"
+              :assistantMessageEvent
+              (list :type "text_delta" :contentIndex 0 :delta text))))
+
+(defun pilish-speak-tests--drain ()
+  "Force pending flushes (batch has no timer dispatch)."
+  (pilish-speak--flush-tick))
+
+(defun pilish-speak-tests--heard ()
+  "Reversed transcript list to string."
+  (mapconcat #'identity (reverse pilish-speak-tests--heard) " "))
+
+;;;; The original live fixture.
+
+(ert-deftest pilish-speak-fixture-replay ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let* ((fixture (expand-file-name
+                   "test/fixtures/probe-table-reply.jsonl"
+                   (file-name-directory
+                    (file-truename pilish-speak-tests--root))))
+         (events (with-temp-buffer
+                   (insert-file-contents fixture)
+                   (mapcar (lambda (line) (json-parse-string line
+                                                             :object-type 'plist))
+                           (split-string (buffer-string) "\n" t))))
+         (proc (pilish-speak-tests--proc "ps-fixture")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (dolist (event events)
+            (pilish-speak--observer proc event)
+            (pilish-speak-tests--drain))
+          (let ((heard (pilish-speak-tests--heard)))
+            (should (string-search "Here is the requested answer." heard))
+            (should (string-search "That completes all four parts." heard))
+            (should-not (string-search "Apple" heard))
+            (should-not (string-search "Purple" heard))
+            (should-not (string-search "println" heard))
+            (should (string-search "A table: Fruit, Color, with 3 rows."
+                                   heard))
+            (should (string-search "A code block, 4 lines of rust." heard)))
+          (should-not pilish-speak-queue))
+      (delete-process proc))))
+
+;;;; Wobble / hold-last-line cases (adversarial review #2, #3).
+
+(ert-deftest pilish-speak-pipeless-table-never-spoken ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let ((proc (pilish-speak-tests--proc "ps-pipeless")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--stream
+           proc "Fruit | Color\n--- | ---\nApple | Red\n")
+          (let ((heard (pilish-speak-tests--heard)))
+            ;; Body cells are never spoken; headers appear in the
+            ;; structural announcement.
+            (should-not (string-search "Apple" heard))
+            (should-not (string-search "Red" heard))
+            (should (string= heard
+                             "A table: Fruit, Color, with 1 row."))))
+      (delete-process proc))))
+
+(ert-deftest pilish-speak-hold-until-successor-known ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  ;; "Hello there." must speak while the pipe line is still forming.
+  (let ((proc (pilish-speak-tests--proc "ps-hold")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--partial
+           proc "Hello there.\n\n| Fruit | Count |\n")
+          (pilish-speak-tests--drain)
+          (should (member "Hello there." (reverse pilish-speak-tests--heard)))
+          (should-not (string-search "Fruit" (pilish-speak-tests--heard)))
+          ;; The delimiter row turns the held line into a table.
+          (pilish-speak-tests--message-end
+           proc
+           "Hello there.\n\n| Fruit | Count |\n| --- | --- |\n| kiwi | 3 |\n")
+          (let ((heard (pilish-speak-tests--heard)))
+            (should-not (string-search "kiwi" heard))
+            (should (string-search "A table: Fruit, Count" heard))
+            ;; not re-spoken
+            (should (= 1 (seq-count (lambda (s)
+                                      (string= s "Hello there."))
+                                    pilish-speak-tests--heard)))))
+      (delete-process proc))))
+
+(ert-deftest pilish-speak-tilde-and-indented-code ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let* ((md "Lead prose.\n\n~~~rust\nfn sneaky() {}\n~~~\n\nMiddle prose.\n\n    at foo (bar.js:1).\n\nTail prose.\n")
+         (proc (pilish-speak-tests--proc "ps-tilde")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--stream proc md 7)
+          (let ((heard (pilish-speak-tests--heard)))
+            (should-not (string-search "sneaky" heard))
+            (should-not (string-search "bar.js" heard))
+            (should (string-search "Lead prose." heard))
+            (should (string-search "Middle prose." heard))
+            (should (string-search "Tail prose." heard))
+            (should (string-search "code block" heard))
+            (should (string-search "An indented code block." heard))))
+      (delete-process proc))))
+
+(ert-deftest pilish-speak-quoted-table ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let ((proc (pilish-speak-tests--proc "ps-quoted")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--stream
+           proc "> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n")
+          (let ((heard (pilish-speak-tests--heard)))
+            (should-not (string-search " a " heard))
+            (should (string-search "table" heard))))
+      (delete-process proc))))
+
+;;;; Multiple text blocks, aborted messages (review #10, #1).
+
+(ert-deftest pilish-speak-two-text-blocks ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let ((proc (pilish-speak-tests--proc "ps-twoblocks")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak--observer
+           proc (list :type "message_start"
+                      :message (list :role "assistant" :content [])))
+          (dolist (pair '((0 . "First part one. ") (2 . "Second part two.")))
+            (pilish-speak--observer
+             proc
+             (list :type "message_update"
+                   :assistantMessageEvent
+                   (list :type "text_start" :contentIndex (car pair))))
+            (pilish-speak--observer
+             proc
+             (list :type "message_update"
+                   :assistantMessageEvent
+                   (list :type "text_delta" :contentIndex (car pair)
+                         :delta (cdr pair)))))
+          (pilish-speak--observer
+           proc (list :type "message_end"
+                      :message
+                      (list :role "assistant"
+                            :content
+                            (vector
+                             (list :type "text" :text "First part one. ")
+                             (list :type "toolCall" :id "t" :name "bash"
+                                   :arguments "{}")
+                             (list :type "text" :text "Second part two.")))))
+          (let ((heard (pilish-speak-tests--heard)))
+            (should (string-search "First part one." heard))
+            (should (string-search "Second part two." heard))))
+      (delete-process proc))))
+
+(ert-deftest pilish-speak-abort-no-text-end ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  ;; Partial text, then a USER send: stale speech must die, nothing spoken
+  ;; after the send.
+  (let ((proc (pilish-speak-tests--proc "ps-abort")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--stream proc "Starts speaking. Then" 4)
+          (pilish-speak-tests--drain)
+          (should (string-search "Starts speaking."
+                                 (pilish-speak-tests--heard)))
+          (let ((before (length pilish-speak-tests--heard)))
+            (pilish-speak--observer
+             proc (list :type "message_end"
+                        :message (list :role "assistant"
+                                       :content (vector
+                                                 (list :type "text"
+                                                       :text
+                                                       "Starts speaking. Then")))))
+            ;; user sends next prompt: clears whatever queued
+            (pilish-speak--observer
+             proc (list :type "message_end"
+                        :message (list :role "user"
+                                       :content (vector
+                                                 (list :type "text"
+                                                       :text "stop")))))
+            (should-not pilish-speak-queue)
+            (should (= before (length pilish-speak-tests--heard))))
+          (should-not pilish-speak-queue))
+      (delete-process proc))))
+
+;;;; Cleanup.
+
+(ert-deftest pilish-speak-clean-cases ()
+  (should (string= "see the docs" (pilish-speak-clean "see [the docs](http://x)")))
+  (should (string= "bold and code" (pilish-speak-clean "**bold** and `code`")))
+  (should (string-search "an image" (pilish-speak-clean "look ![alt](i.png)!")))
+  ;; snake_case must survive emphasis stripping
+  (should (string= "foo_bar_baz works"
+                   (pilish-speak-clean "foo_bar_baz works")))
+  (should (string= "a link is here" (pilish-speak-clean "https://x.y/z is here"))))
+
+;;;; Queue / slots.
+
+(ert-deftest pilish-speak-slot-fill-and-tagged-clear ()
+  (let ((pilish-speak-player-start-function #'ignore) ; block the pump
+        (pilish-speak-player-stop-function #'ignore)
+        (pilish-speak--active-routers nil)
+        (pilish-speak--playing nil)
+        (pilish-speak--paused nil)
+        (pilish-speak-queue nil)
+        (pilish-speak--next-id 0))
+    (pilish-speak--enqueue "A" "keep me")
+    (let ((id (1+ pilish-speak--next-id))) ; last enqueued id
+      (pilish-speak--enqueue "B" "doomed")
+      (should (pilish-speak-slot-fill id "replaced"))
+      (should (equal (list "replaced")
+                     (mapcar (lambda (e) (plist-get e :text))
+                             pilish-speak-queue)))
+      ;; The slot keeps the announcing session's tag: clearing the
+      ;; other session must not drop it, clearing its own must.
+      (pilish-speak-clear "A")
+      (should (equal '("replaced")
+                     (mapcar (lambda (e) (plist-get e :text))
+                             pilish-speak-queue)))
+      (pilish-speak-clear "B")
+      (should-not pilish-speak-queue)
+      (should-not (pilish-speak-slot-fill id "too late")))))
+
+;;;; Fuzz invariant: content identical across delta splits; forbidden
+;;;; substrings never spoken at ANY split (review #15).
+
+(ert-deftest pilish-speak-split-invariance ()
+  (skip-unless (pilish-speak-tests--grammar-p))
+  (let ((md (concat "One sentence here. Two sentence here.\n\n"
+                    "Fruit | Color\n--- | ---\nApple | Red\n\n"
+                    "Trailing `code` prose ends.\n"))
+        (transcripts nil))
+    (dolist (size '(1 3 7 13 999))
+      (let ((proc (pilish-speak-tests--proc (format "ps-fuzz%d" size))))
+        (unwind-protect
+            (pilish-speak-tests--with-pipeline
+              (pilish-speak-tests--stream proc md size)
+              (let ((heard (pilish-speak-tests--heard)))
+                (push heard transcripts)
+                (should-not (string-search "Apple" heard))
+                (should-not (string-search "println" heard))))
+          (delete-process proc))))
+    ;; All final transcripts agree.
+    (should (= 1 (length (delete-dups transcripts))))))
+
+(provide 'pilish-speak-tests)
+;;; pilish-speak-tests.el ends here

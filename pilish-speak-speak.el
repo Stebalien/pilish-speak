@@ -1,0 +1,119 @@
+;;; pilish-speak-speak.el --- spoken-text cleanup and playback queue -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Steven Allen
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Cleans markdown for speech, owns the single global FIFO of session-tagged
+;; entries (DESIGN.org 6.1), the serial pump, pause/resume, and slot
+;; replacement for table descriptions.  The player backend is swappable via
+;; `pilish-speak-player-start-function' (tests fake it).
+
+;;; Code:
+
+(require 'cl-lib)
+
+(defvar pilish-speak-queue nil
+  "Global FIFO of (entry . entry...) playback entries.
+Each entry is a plist :id :session :text.  Newest at the end.")
+
+(defvar pilish-speak--playing nil
+  "Entry currently being played, or nil.")
+
+(defvar pilish-speak--paused nil
+  "Non-nil while barge-in pauses playback.")
+
+(defvar pilish-speak--next-id 0
+  "Slot id counter.")
+
+(defvar pilish-speak-player-start-function #'ignore
+  "Called as (FUNCTION TEXT DONE), DONE being (CALLBACK &optional ERROR).
+Set to a real backend by `pilish-speak-player.el'; tests bind it.")
+
+(defvar pilish-speak-player-stop-function #'ignore
+  "Called with no arguments to stop current playback immediately.")
+
+;;;; Markdown cleanup (DESIGN.org 3.5).
+
+(defun pilish-speak-clean (text)
+  "Return TEXT as speakable prose."
+  (let ((s text))
+    (setq s (replace-regexp-in-string "!\\[[^]]*\\]([^)]*)" "an image" s))
+    (setq s (replace-regexp-in-string "\\[\\([^]]*\\)\\]([^)]*)" "\\1" s))
+    (setq s (replace-regexp-in-string "`+\\([^`\n]+\\)`+" "\\1" s))
+    (setq s (replace-regexp-in-string "\\*\\*\\([^*]+\\)\\*\\*" "\\1" s))
+    (setq s (replace-regexp-in-string "\\*\\([^*\n]+\\)\\*" "\\1" s))
+    (setq s (replace-regexp-in-string "~~\\([^~\n]+\\)~~" "\\1" s))
+    ;; __x_ / _x_ : avoid snake_case by requiring non-underscore neighbors.
+    (setq s (replace-regexp-in-string
+             "\\(?:^\\|[^_[:alnum:]]\\)__\\([^_\n]+\\)__" "\\1" s))
+    (setq s (replace-regexp-in-string
+             "\\(?:^\\|[^_[:alnum:]]\\)_\\([^_\n]+\\)_\\(?:$\\|[^_[:alnum:]]\\)"
+             "\\1" s))
+    (setq s (replace-regexp-in-string "<[^>\n]+>" "" s))
+    (setq s (replace-regexp-in-string "https?://[^ \t\n)]+" "a link" s))
+    (setq s (replace-regexp-in-string "^[ \t]*[-*+][ \t]+" "" s))
+    (setq s (replace-regexp-in-string "^[ \t]*[0-9]+\\.[ \t]+" "" s))
+    (setq s (replace-regexp-in-string "[ \t\n]+" " " s))
+    (string-trim s)))
+
+;;;; Queue.
+
+(defun pilish-speak--enqueue (session text)
+  "Append TEXT (already cleaned) for SESSION to the queue and pump."
+  (when (and (stringp text) (> (length text) 0))
+    (setq pilish-speak--next-id (1+ pilish-speak--next-id))
+    (setq pilish-speak-queue
+          (nconc pilish-speak-queue
+                 (list (list :id pilish-speak--next-id
+                             :session session :text text))))
+    (pilish-speak--pump)))
+
+(defun pilish-speak--enqueue-raw (session sentence)
+  "Clean SENTENCE for SESSION and enqueue."
+  (pilish-speak--enqueue session (pilish-speak-clean sentence)))
+
+(defun pilish-speak-slot-fill (id text)
+  "Replace unplayed queue entry ID's text with TEXT.
+Returns non-nil if the slot was still pending (a late replacement that
+was dropped otherwise)."
+  (catch 'found
+    (dolist (entry pilish-speak-queue)
+      (when (eq (plist-get entry :id) id)
+        (plist-put entry :text text)
+        (throw 'found t)))
+    nil))
+
+(defun pilish-speak-clear (&optional session)
+  "Drop queued SESSION entries (all if nil); stop playback if affected."
+  (let ((playing pilish-speak--playing))
+    (setq pilish-speak-queue
+          (cl-remove-if (lambda (entry)
+                          (or (null session)
+                              (equal (plist-get entry :session) session)))
+                        pilish-speak-queue))
+    (when (and playing
+               (or (null session)
+                   (equal (plist-get playing :session) session)))
+      (funcall pilish-speak-player-stop-function))))
+
+;;;; Pump.
+
+(defun pilish-speak--pump ()
+  "Start the next queued entry if idle and not paused."
+  (when (and (not pilish-speak--playing)
+             (not pilish-speak--paused)
+             pilish-speak-queue)
+    (let ((entry (pop pilish-speak-queue)))
+      (setq pilish-speak--playing entry)
+      (funcall pilish-speak-player-start-function
+               (plist-get entry :text)
+               (lambda (&optional _error)
+                 ;; Drop playback if it was cleared meanwhile.
+                 (when (eq pilish-speak--playing entry)
+                   (setq pilish-speak--playing nil))
+                 (pilish-speak--pump))))))
+
+(provide 'pilish-speak-speak)
+;;; pilish-speak-speak.el ends here
