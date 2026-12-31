@@ -90,16 +90,22 @@ to drop it."
 
 (defun pilish-speak-player-prepare (text)
   "Prefetch speech for TEXT in the background.
-Replaces any prepared entry for different text."
+Keeps the ready buffer or in-flight fetch when it is for TEXT;
+anything else is stale for a FIFO queue and gets replaced.  The old
+\`no-op while anything fetches' guard meant the sentence that plays
+NEXT never got prefetched once any other fetch was in flight."
   (cond
-     ((and pilish-speak-player--prepared
-           (not (string= (car pilish-speak-player--prepared) text)))
-      (pilish-speak-player-discard)
-      (pilish-speak-player-prepare text))
-     ((or pilish-speak-player--prepared
-          pilish-speak-player--prepare-fetch)
-      nil)                      ; already prefetching or ready
-     (t
+   ((and pilish-speak-player--prepared
+         (string= (car pilish-speak-player--prepared) text))
+    nil)
+   ((and pilish-speak-player--prepare-fetch
+         (string= (or (process-get pilish-speak-player--prepare-fetch
+                                    'pilish-speak-text)
+                      "")
+                  text))
+    nil)
+   (t
+    (pilish-speak-player-discard)
       (let* ((buf (generate-new-buffer " *pilish-speak-prepare*"))
              (proc
               (make-process

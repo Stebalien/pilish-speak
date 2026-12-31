@@ -130,18 +130,21 @@ was dropped otherwise)."
              pilish-speak-queue)
     (let ((entry (pop pilish-speak-queue)))
       (setq pilish-speak--playing entry)
-      ;; Overlap synthesis with playback: generation is faster than
-      ;; realtime, so the next sentence should be ready when this ends.
-      (when-let* ((next (car pilish-speak-queue)))
-        (funcall pilish-speak-player-prepare-function
-                 (plist-get next :text)))
+      ;; Start FIRST: it consumes a matching ready buffer or in-flight
+      ;; prefetch, freeing the slot.  Then prefetch the new queue head
+      ;; (order matters: prefetching first saw the slot still held by
+      ;; the fetch start is about to adopt, and the no-op guard lost
+      ;; the one prefetch that mattered).
       (funcall pilish-speak-player-start-function
                (plist-get entry :text)
                (lambda (&optional _error)
                  ;; Drop playback if it was cleared meanwhile.
                  (when (eq pilish-speak--playing entry)
                    (setq pilish-speak--playing nil))
-                 (pilish-speak--pump))))))
+                 (pilish-speak--pump)))
+      (when-let* ((next (car pilish-speak-queue)))
+        (funcall pilish-speak-player-prepare-function
+                 (plist-get next :text))))))
 
 (provide 'pilish-speak-speak)
 ;;; pilish-speak-speak.el ends here

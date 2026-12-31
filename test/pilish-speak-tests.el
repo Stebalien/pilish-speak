@@ -470,6 +470,32 @@ name let a dying session's teardown clear the successor's speech."
       (should (equal '("One." "Two.")
                      (reverse pilish-speak-tests--heard))))))
 
+(ert-deftest pilish-speak-prepare-replaces-stale-inflight ()
+  "Prefetching the sentence that plays NEXT must replace a stale
+in-flight prefetch of other text (regression: the no-op guard left
+the queue head unfetched while an irrelevant fetch held the slot)."
+  (let ((sleep-proc (make-process :name "pilish-speak-test-fake-fetch"
+                                  :noquery t
+                                  :command (list "sleep" "30")))
+        (pilish-speak-player--prepared nil)
+        (pilish-speak-player--prepare-fetch nil))
+    (unwind-protect
+        (progn
+          (process-put sleep-proc 'pilish-speak-text "unrelated later text")
+          (setq pilish-speak-player--prepare-fetch sleep-proc)
+          (pilish-speak-player-prepare "needed next")
+          (should (not (eq sleep-proc
+                           pilish-speak-player--prepare-fetch)))
+          (should-not (process-live-p sleep-proc))
+          (should (string= "needed next"
+                      (process-get pilish-speak-player--prepare-fetch
+                                   'pilish-speak-text))))
+      (when (and pilish-speak-player--prepare-fetch
+                 (process-live-p pilish-speak-player--prepare-fetch))
+        (delete-process pilish-speak-player--prepare-fetch))
+      (setq pilish-speak-player--prepare-fetch nil)
+      (pilish-speak-player-discard))))
+
 (ert-deftest pilish-speak-clear-unwedges-pump ()
   "Clearing playback drops the slot even if the player never calls done.
 A killed process may die without a done callback; the pump must not
