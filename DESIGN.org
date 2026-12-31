@@ -185,10 +185,12 @@ substitution alist (e.g. "gufo").
   "The message was cut off." instead of pretending the tail is a complete
   code block. [open] also speak the fence-interior as prose-minus-code? No —
   goal 1 wins.
-- Templates: defcustom alist (block-type → function receiving (lang lines))
-  so users own the policy.
+- Templates (defcustom alist): unimplemented; descriptions are built-in.
 
-* 5. Stage 2: table descriptions  [v1: structural default; model optional]
+* 5. Stage 2: table descriptions  [implemented: structural tier only]
+
+Unimplemented: ~model~ tier (summary slots, session-model reuse, prompt
+injection rules below remain design).
 
 Three tiers, ~pilish-speak-table-description~:
 - ~structural~ (DEFAULT v1): deterministic, zero-cost, zero-injection — read
@@ -289,18 +291,20 @@ spoken in the assistant's voice.
 
 * 8. Config surface
 
+Implemented surface (everything else in this document is design, not
+config):
+
 | var | default | meaning |
-| pilish-speak-backend | mpv-fetch | see §6.2 |
 | pilish-speak-tts-url | http://localhost:8000/v1/audio/speech | OpenAI-compatible endpoint |
 | pilish-speak-tts-model | "qwen3-tts" | model id |
 | pilish-speak-voice | "ryan" | baked-in speaker |
-| pilish-speak-response-format | wav | [open: measure] |
+| pilish-speak-tts-seed | nil | fixed seed => steady prosody |
+| pilish-speak-tts-instructions | nil | style hint, variant-dependent |
+| pilish-speak-tts-timeout | 120 | curl --max-time, seconds |
+| pilish-speak-stream-audio | t | streamed WAV vs fetch-then-play |
+| pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-flush-interval | 0.05 | router timer |
-| pilish-speak-table-description | structural | nil \| structural \| model |
-| pilish-speak-summary-model | session model | used when tier = model |
-| pilish-speak-summary-max-chars | 220 | injection cap (§5) |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |
-| pilish-speak-announcement-templates | alist | §4 policy |
 
 * 9. Privacy, safety, trust
 

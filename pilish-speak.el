@@ -15,7 +15,7 @@
 ;;; Commentary:
 
 ;; Global minor mode that speaks the replies of Pi sessions running inside
-;; Emacs via pilish.  Oberves the RPC event stream (observe-only; never
+;; Emacs via pilish.  Observes the RPC event stream (observe-only; never
 ;; consumes), routes markdown through `pilish-speak-router', and plays
 ;; sentences through `pilish-speak-player'.  See DESIGN.org for the rules
 ;; and their evidence.
