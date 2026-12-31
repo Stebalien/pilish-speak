@@ -141,12 +141,7 @@ speech when a second pilish session closed)."
                  (buffer-live-p (pilish-speak-router-buffer r)))
         (pilish-speak-router-flush r)))))
 
-;;;; Per-chat enablement.
-
-(defvar-local pilish-speak-chat-enabled t
-  "When nil, this pilish chat's replies are never spoken.
-`pilish-speak-mode' is the global master switch; this is the
-per-buffer mute.  Toggle with `pilish-speak-toggle-chat'.")
+;;;; Per-chat enablement (pilish-speak-mode is buffer-local).
 
 (defun pilish-speak--chat-buffer (proc)
   "Return the chat buffer owning PROC, or nil.  Cached on PROC.
@@ -169,26 +164,25 @@ no global binding) never errors."
         found))))
 
 (defun pilish-speak--chat-enabled-p (proc)
-  "Nil only when PROC's chat buffer explicitly disabled speech."
+  "Whether PROC's owning chat buffer has `pilish-speak-mode' on.
+Orphan processes follow the global default (what
+`global-pilish-speak-mode' sets); a chat buffer's local value
+overrides it."
   (let ((chat (pilish-speak--chat-buffer proc)))
     (if chat
-        (buffer-local-value 'pilish-speak-chat-enabled chat)
-      t)))
+        (buffer-local-value 'pilish-speak-mode chat)
+      ;; No owning chat found: the master switches decide.
+      (or (and (boundp 'global-pilish-speak-mode)
+               global-pilish-speak-mode)
+          (default-value 'pilish-speak-mode)))))
 
-;;;###autoload
-(defun pilish-speak-toggle-chat ()
-  "Toggle speech for the current pilish chat.
-A muted chat drops queued speech immediately and stays silent for
-new replies; the global `pilish-speak-mode' remains the master
-switch."
-  (interactive)
-  (setq-local pilish-speak-chat-enabled (not pilish-speak-chat-enabled))
-  (when (and (not pilish-speak-chat-enabled)
-             (boundp 'pilish--process) (processp pilish--process))
-    (pilish-speak-clear (pilish-speak--session pilish--process)))
-  (message "pilish-speak: this chat %s%s"
-           (if pilish-speak-chat-enabled "will speak" "is muted")
-           (if pilish-speak-mode "" " (global mode is off)")))
+(defun pilish-speak--any-enabled-p ()
+  "True when the mode is on anywhere (globally or in some buffer)."
+  (or (and (boundp 'global-pilish-speak-mode) global-pilish-speak-mode)
+      (default-value 'pilish-speak-mode)
+      (cl-loop for b in (buffer-list)
+               thereis (and (local-variable-p 'pilish-speak-mode b)
+                            (buffer-local-value 'pilish-speak-mode b)))))
 
 ;;;###autoload
 (defun pilish-speak-stop ()
@@ -201,7 +195,7 @@ switch."
 (defun pilish-speak--observer (proc event)
   "Observe EVENT from PROC.  Never consumes."
   (condition-case err
-      (when (and (process-live-p proc) pilish-speak-mode
+      (when (and (process-live-p proc)
                  (pilish-speak--chat-enabled-p proc))
         (pcase (plist-get event :type)
           ("message_update"
@@ -277,17 +271,33 @@ switch."
 
 ;;;###autoload
 (define-minor-mode pilish-speak-mode
-  "Speak Pi replies streamed through pilish (global toggle).
-The speech pipeline is process-keyed, so this global mode attaches to
-every pilish session at once via the RPC event hooks."
-  :global t :lighter " 🔊" :group 'pilish-speak
+  "Speak Pi replies in this pilish chat buffer.
+Buffer-local: enable it per chat, or cover every chat at once with
+`global-pilish-speak-mode' (or by adding `pilish-speak-mode' to
+`pilish-chat-mode-hook').  The mode-line shows 🔊 where speech is
+armed.  Turning a chat off drops its queued speech; the shared RPC
+hooks stay installed while any buffer enables the mode."
+  :lighter " 🔊" :group 'pilish-speak
   (if pilish-speak-mode
       (unless (pilish-speak--turn-on)
         (setq pilish-speak-mode nil))
-    (remove-hook 'pilish-process-event-functions #'pilish-speak--observer)
-    (remove-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn)
-    (remove-hook 'post-command-hook #'pilish-speak--barge)
-    (pilish-speak--teardown-all)))
+    (when (and (local-variable-p 'pilish--process)
+               (processp pilish--process))
+      (pilish-speak-clear (pilish-speak--session pilish--process)))
+    (unless (pilish-speak--any-enabled-p)
+      (remove-hook 'pilish-process-event-functions #'pilish-speak--observer)
+      (remove-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn)
+      (remove-hook 'post-command-hook #'pilish-speak--barge)
+      (pilish-speak--teardown-all))))
+
+;;;###autoload
+(define-globalized-minor-mode global-pilish-speak-mode
+  pilish-speak-mode
+  (lambda ()
+    "Enable speech, but only in pilish chats (lighter stays clean)."
+    (when (derived-mode-p 'pilish-chat-mode)
+      (pilish-speak-mode 1)))
+  :group 'pilish-speak)
 
 (defun pilish-speak--turn-on ()
   "Wire global hooks; refuse (nil) when the backend is unusable."
@@ -306,7 +316,7 @@ every pilish session at once via the RPC event hooks."
 
 (defun pilish-speak--barge ()
   "Pause playback when typing in a pilish input buffer."
-  (when (and pilish-speak-mode
+  (when (and (pilish-speak--any-enabled-p)
              (derived-mode-p 'pilish-input-mode)
              (memq this-command
                    '(self-insert-command org-self-insert-command)))

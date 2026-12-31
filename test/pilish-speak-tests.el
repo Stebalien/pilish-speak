@@ -349,27 +349,47 @@
     ;; All final transcripts agree.
     (should (= 1 (length (delete-dups transcripts))))))
 
-(ert-deftest pilish-speak-per-chat-mute ()
-  "A chat buffer with pilish-speak-chat-enabled nil is never spoken;
-re-enabling (and a chat-less process) still speaks."
-  (pilish-speak-tests--with-pipeline
-    (let ((proc (pilish-speak-tests--proc "chatmute"))
-          (chat (generate-new-buffer " *chatmute*")))
-      (unwind-protect
-          (progn
-            (with-current-buffer chat
-              (setq-local pilish--process proc))
-            (with-current-buffer chat
-              (setq-local pilish-speak-chat-enabled nil))
-            (pilish-speak-tests--stream proc "Silent words.")
-            (should (string-empty-p (pilish-speak-tests--heard)))
-            ;; Cached lookup must see the flip back on.
-            (with-current-buffer chat
-              (setq-local pilish-speak-chat-enabled t))
-            (pilish-speak-tests--stream proc "Heard words.")
-            (should (string-search "Heard words." (pilish-speak-tests--heard))))
-        (kill-buffer chat)
-        (delete-process proc)))))
+(ert-deftest pilish-speak-per-chat-mode ()
+  "Buffer-local `pilish-speak-mode' gates its chat; turning it off
+also drops that session's queued speech."
+  (cl-letf (((symbol-function 'pilish-speak-player-available-p)
+             (lambda () t)))
+    (pilish-speak-tests--with-pipeline
+      (let ((proc (pilish-speak-tests--proc "chatmute"))
+            (chat (generate-new-buffer " *chatmute*")))
+        (unwind-protect
+            (progn
+              (with-current-buffer chat
+                (setq-local pilish--process proc)
+                (pilish-speak-mode 0))
+              (should-not (pilish-speak--chat-enabled-p proc))
+              (pilish-speak-tests--stream proc "Silent words.")
+              (should (string-empty-p (pilish-speak-tests--heard)))
+              ;; Re-enable: cached chat lookup must see the flip.
+              (with-current-buffer chat
+                (pilish-speak-mode 1))
+              (pilish-speak-tests--stream proc "Heard words.")
+              (should (string-search "Heard words."
+                                     (pilish-speak-tests--heard)))
+              ;; Muting mid-flight drops the session's queue.
+              (setq pilish-speak-player-start-function
+                    (lambda (_ done) nil))
+              (pilish-speak--enqueue (pilish-speak--session proc)
+                                     "First.")
+              (pilish-speak--enqueue (pilish-speak--session proc)
+                                     "Dropped.")
+              (with-current-buffer chat
+                (pilish-speak-mode 0))
+              (should-not (cl-loop
+                           for e in pilish-speak-queue
+                           thereis (string= "Dropped."
+                                            (plist-get e :text)))))
+              ;; Mode off everywhere must be required before the last
+              ;; chat uninstalls shared hooks: global default still on
+              ;; here, so events keep flowing for other buffers.
+              (should pilish-process-event-functions))
+          (kill-buffer chat)
+          (delete-process proc)))))
 
 (ert-deftest pilish-speak-settled-not-aborted-keeps-queue ()
   "agent_settled with JSON false must not clear the queue.

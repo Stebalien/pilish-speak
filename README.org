@@ -31,13 +31,17 @@ llama-swap serving Qwen3-TTS.
 ;;   (setq pilish-speak-tts-url "http://your-server:8000/v1/audio/speech"
 ;;         pilish-speak-tts-model "qwen3-tts"
 ;;         pilish-speak-voice "ryan")
-(pilish-speak-mode 1)
+(global-pilish-speak-mode 1)
 #+end_src
 
-~pilish-speak-mode~ is global and persistent: turn it on once and every
-assistant reply in every pilish session is spoken until you turn it off.
-Typing into the chat buffer pauses playback (barge-in); speech resumes
-after ~pilish-speak-barge-resume~ seconds of quiet.
+~pilish-speak-mode~ is a *buffer-local* minor mode: it arms speech for
+one pilish chat, and the mode-line shows 🔊 where it is on.
+~global-pilish-speak-mode~ turns it on in every (future) chat buffer;
+~M-x pilish-speak-mode~ inside one chat then overrides that locally,
+so you can mute individual chats (muting drops that chat's queued
+speech immediately).  Typing into the input buffer pauses playback
+(barge-in); speech resumes after ~pilish-speak-barge-resume~ seconds
+of quiet.
 
 ** Delivery style
 
