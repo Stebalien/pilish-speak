@@ -71,9 +71,12 @@ backend without prefetch support stays `ignore'.")
           (nconc pilish-speak-queue
                  (list (list :id pilish-speak--next-id
                              :session session :text text))))
-    ;; Synthesis overlaps playback, not just each other: queueing behind
-    ;; a playing entry starts its fetch NOW.
-    (when pilish-speak--playing
+    ;; Prefetch only what plays NEXT (pump covers playback transitions;
+    ;; this covers a sentence arriving behind a playing entry).  A
+    ;; blind prefetch of every enqueue discards the in-flight prefetch
+    ;; of the sentence that plays next -- aborting server requests and
+    ;; cold-fetching everything.
+    (when (and pilish-speak--playing (null (cdr pilish-speak-queue)))
       (funcall pilish-speak-player-prepare-function text))
     (pilish-speak--pump)))
 
