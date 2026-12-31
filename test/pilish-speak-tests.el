@@ -347,6 +347,22 @@
     ;; All final transcripts agree.
     (should (= 1 (length (delete-dups transcripts))))))
 
+(ert-deftest pilish-speak-session-tag-survives-name-reuse ()
+  "A process reusing a dead session's name must not inherit its queue.
+Session identity is per process object; deriving it from the process
+name let a dying session's teardown clear the successor's speech."
+  (let* ((p1 (pilish-speak-tests--proc "tagreuse"))
+         (tag1 (pilish-speak--session p1)))
+    (delete-process p1)
+    (let* ((p2 (pilish-speak-tests--proc "tagreuse")) ; same name now free
+            (tag2 (pilish-speak--session p2)))
+      (unwind-protect
+          (progn
+            (should tag1)
+            (should tag2)
+            (should-not (equal tag1 tag2)))
+        (delete-process p2)))))
+
 (ert-deftest pilish-speak-prefetch-follows-queue ()
   "Speech queued behind a playing entry is prefetched immediately."
   (pilish-speak-tests--with-pipeline

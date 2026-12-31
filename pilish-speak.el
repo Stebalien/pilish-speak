@@ -72,8 +72,20 @@
 (defvar pilish-speak--resume-timer nil)
 
 (defun pilish-speak--session (proc)
-  "Session identity for PROC."
-  (process-name proc))
+  "Unique session identity for PROC, minted once per process object.
+Process names collide and get reused: pilish renames processes on
+adoption, and a dying session's teardown would then clear the queue
+of the live successor sharing its old name (observed as vanishing
+speech when a second pilish session closed)."
+  (or (process-get proc 'pilish-speak-session)
+      (let ((tag (format "pilish-speak-%d"
+                         (setq pilish-speak--session-counter
+                               (1+ pilish-speak--session-counter)))))
+        (process-put proc 'pilish-speak-session tag)
+        tag)))
+
+(defvar pilish-speak--session-counter 0
+  "Counter minting unique session tags.")
 
 ;;;; Router plumbing.
 
