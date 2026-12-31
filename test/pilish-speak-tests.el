@@ -724,6 +724,26 @@ are ignored -- a rewrite must survive server noise."
     (pilish-speak-normalize--sse-line "garbage" on)
     (should (equal got '("Hello")))))
 
+(ert-deftest pilish-speak-normalize-chat-starts-a-process ()
+  "The make-process plist must parse: a short command list swallowed
+:filter and :sentinel as curl arguments, raising only at runtime
+(stringp :filter) while the reader and compiler saw a valid file."
+  (let ((pilish-speak-provider-url "http://127.0.0.1:9") ; discard: refused
+        (pilish-speak-normalize-timeout 5)
+        (chunks 0)
+        (done 'unset))
+    (let ((proc (pilish-speak-normalize--chat
+                 "sys" "msg"
+                 (lambda (_) (cl-incf chunks))
+                 (lambda (ok) (setq done ok)))))
+      (should (processp proc))
+      (let ((deadline (+ (float-time) 10)))
+        (while (and (eq done 'unset) (< (float-time) deadline))
+          (accept-process-output nil 0.05)))
+      ;; Connection refused: nothing streamed, clean failure report.
+      (should (eq done nil))
+      (should (= chunks 0)))))
+
 ;; ---- whole-reply rewriting mode
 
 (ert-deftest pilish-speak-rewrite-mode-streams-whole-reply ()
