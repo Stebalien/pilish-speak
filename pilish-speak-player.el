@@ -159,9 +159,11 @@ from its buffer, an in-flight one is adopted and piped live."
   (when done (funcall done error)))
 
 (defun pilish-speak-player--mpv-command ()
-  "mpv argv reading audio from stdin."
+  "mpv argv reading audio from stdin.
+No --really-quiet: it suppresses the very messages that explain
+early exits; diagnostics go to the stderr buffer instead."
   (append
-   (list "mpv" "--really-quiet" "--no-terminal")
+   (list "mpv" "--no-config" "--no-terminal")
    (when pilish-speak-playback-speed
      (list (format "--speed=%g" pilish-speak-playback-speed)))
    (list "-")))
@@ -197,6 +199,14 @@ from its buffer, an in-flight one is adopted and piped live."
                 (concat ": " (with-current-buffer errbuf
                                (string-trim (buffer-string))))
               ""))))
+
+(defun pilish-speak-player--stderr-tail (buf n)
+  "Last N chars of stderr buffer BUF, or empty string."
+  (if (buffer-live-p buf)
+      (with-current-buffer buf
+        (buffer-substring-no-properties
+         (max (point-min) (- (point-max) n)) (point-max)))
+    ""))
 
 (defun pilish-speak-player--kill-stderr (proc)
   (let ((errbuf (process-get proc 'pilish-speak-stderr)))
@@ -236,11 +246,13 @@ attached (adoption race) would otherwise leave mpv waiting for an EOF
 nobody will send, holding the queue slot until the reply ends."
   (if (not (buffer-live-p buf))
       (pilish-speak-player--finish done "fetch buffer gone")
-    (let ((mpv (make-process
+    (let* ((errbuf (generate-new-buffer " *pilish-speak-mpv-stderr*"))
+           (mpv (make-process
                 :name "pilish-speak-mpv"
                 :noquery t
                 :coding 'binary
                 :connection-type 'pipe
+                :stderr errbuf
                 :command (pilish-speak-player--mpv-command)
                 :sentinel
                 (lambda (proc _event)
@@ -250,7 +262,20 @@ nobody will send, holding the queue slot until the reply ends."
                     (when (and fetch (process-live-p fetch))
                       (delete-process fetch))
                     (setq pilish-speak-player--fetch nil)
-                    (pilish-speak-player--finish done nil))))))
+                    (let ((code (ignore-errors (process-exit-status proc))))
+                      (pilish-speak-player--finish
+                       done
+                       (if (and (eq (process-status proc) 'exit)
+                                (equal code 0))
+                           nil
+                         (format "mpv %s: %s"
+                                 (if (eq (process-status proc) 'exit)
+                                     (format "exit %s" code)
+                                   "killed")
+                                 (pilish-speak-player--stderr-tail
+                                  errbuf 160)))))
+                    (when (buffer-live-p errbuf)
+                      (kill-buffer errbuf)))))))
       (setq pilish-speak-player--player mpv)
       (when (> (buffer-size buf) 0)
         (process-send-string mpv (with-current-buffer buf
