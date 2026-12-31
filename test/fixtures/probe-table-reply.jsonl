@@ -1,0 +1,73 @@
+{"type": "message_start", "message": {"role": "user", "content": [{"type": "text", "text": "Answer with exactly: (1) one short sentence, (2) a 3-row markdown table with columns Fruit and Color, (3) a short Rust code block, (4) one final short sentence. Do not use tools."}], "timestamp": 1798686277226}}
+{"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": "Answer with exactly: (1) one short sentence, (2) a 3-row markdown table with columns Fruit and Color, (3) a short Rust code block, (4) one final short sentence. Do not use tools."}]}}
+{"type": "message_start", "message": {"role": "assistant", "content": [], "api": "openai-completions", "provider": "llama-swap", "model": "qwen3_8-flash-next", "stopReason": "pending", "timestamp": 1798686277237}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "The"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " user"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " is"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " asking"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " for"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " a"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " specific"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " format"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " without"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " using"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " tools"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\n"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_start", "contentIndex": 1}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "Here"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " is"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " the"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " requested"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " answer"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n\n|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Fruit"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Color"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "-------"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "-------"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Apple"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Red"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Banana"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Yellow"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n|"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Grape"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " Purple"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " |"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n\n```"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "rust"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\nfn"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " main"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "()"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " {"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n    println"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "!(\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "hello"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\");"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n}"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n```"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\n\nThat"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " completes"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " all"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " four"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " parts"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_end", "contentIndex": 0, "content": "The user is asking for a specific format without using tools.\n"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_end", "contentIndex": 1, "content": "Here is the requested answer.\n\n| Fruit | Color |\n|-------|-------|\n| Apple | Red |\n| Banana | Yellow |\n| Grape | Purple |\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\nThat completes all four parts."}}
+{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "The user is asking for a specific format without using tools.\n", "thinkingSignature": "reasoning_content"}, {"type": "text", "text": "Here is the requested answer.\n\n| Fruit | Color |\n|-------|-------|\n| Apple | Red |\n| Banana | Yellow |\n| Grape | Purple |\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\nThat completes all four parts."}]}}
+{"type": "turn_end", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "The user is asking for a specific format without using tools.\n", "thinkingSignature": "reasoning_content"}, {"type": "text", "text": "Here is the requested answer.\n\n| Fruit | Color |\n|-------|-------|\n| Apple | Red |\n| Banana | Yellow |\n| Grape | Purple |\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\nThat completes all four parts."}], "api": "openai-completions", "provider": "llama-swap", "model": "qwen3_8-flash-next", "stopReason": "stop", "timestamp": 1798686277237, "responseId": "chatcmpl-ckj72bkatbshpqss38aj", "rawStopReason": "stop", "durationMs": 2901, "thinkingLevel": "medium"}, "toolResults": []}
+{"type": "agent_end", "messages": [{"role": "system", "content": "[system prompt elided]", "timestamp": 1798686277226}, {"role": "user", "content": [{"type": "text", "text": "Answer with exactly: (1) one short sentence, (2) a 3-row markdown table with columns Fruit and Color, (3) a short Rust code block, (4) one final short sentence. Do not use tools."}], "timestamp": 1798686277226}, {"role": "assistant", "content": [{"type": "thinking", "thinking": "The user is asking for a specific format without using tools.\n", "thinkingSignature": "reasoning_content"}, {"type": "text", "text": "Here is the requested answer.\n\n| Fruit | Color |\n|-------|-------|\n| Apple | Red |\n| Banana | Yellow |\n| Grape | Purple |\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\nThat completes all four parts."}], "api": "openai-completions", "provider": "llama-swap", "model": "qwen3_8-flash-next", "stopReason": "stop", "timestamp": 1798686277237, "responseId": "chatcmpl-ckj72bkatbshpqss38aj", "rawStopReason": "stop", "durationMs": 2901, "thinkingLevel": "medium"}], "willRetry": false}
+{"type": "agent_settled", "aborted": false}
