@@ -447,10 +447,12 @@ Elisp; the observer once muted every reply tail this way."
       (should-not (string-search "instructions" body)))))
 
 (ert-deftest pilish-speak-curl-command-streaming ()
-  "Requests stream a WAV container.
-Raw PCM into mpv is a trap: mpv >= 0.40 removed rawaudio options."
+  "Requests PCM, the endpoint's only truly streaming format.
+WAV responses are generated-then-sent (TTFB ~9.5s measured); raw PCM
+is wrapped in a self-written WAV header before mpv (0.40+ dropped
+rawaudio demuxer options)."
   (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
-    (should (string-search "\"response_format\":\"wav\"" body))
+    (should (string-search "\"response_format\":\"pcm\"" body))
     (should (string-search "\"stream_format\":\"audio\"" body))))
 
 (ert-deftest pilish-speak-session-tag-survives-name-reuse ()

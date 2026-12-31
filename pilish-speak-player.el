@@ -158,6 +158,28 @@ from its buffer, an in-flight one is adopted and piped live."
         pilish-speak-player--player nil)
   (when done (funcall done error)))
 
+(defconst pilish-speak-player--wav-header
+  ;; 44-byte RIFF/WAVE header, both size fields 0xFFFFFFFF: streamed
+  ;; data whose length mpv must not rely on.  Fields (little-endian):
+  ;; "RIFF" <size> "WAVE" "fmt " 16, PCM(1), mono(1), 24000 Hz,
+  ;; 48000 byte/s, align 2, 16 bit, "data" <size>.  Matches the
+  ;; endpoint's PCM output format.
+  (unibyte-string
+   82 73 70 70                            ; RIFF, size = unknown
+   255 255 255 255
+   87 65 86 69                            ; WAVE
+   102 109 116 32                         ; "fmt "
+   16 0 0 0                               ; fmt chunk length
+   1 0                                    ; PCM
+   1 0                                    ; mono
+   192 93 0 0                             ; 24000 Hz
+   128 187 0 0                            ; 48000 byte/s
+   2 0                                    ; block align
+   16 0                                   ; 16-bit
+   100 97 116 97                          ; "data"
+   255 255 255 255)                       ; data length = unknown
+  "WAV header the player writes before PCM audio bytes.")
+
 (defun pilish-speak-player--mpv-command ()
   "mpv argv reading audio from stdin.
 No --really-quiet: it suppresses the very messages that explain
@@ -180,7 +202,11 @@ early exits; diagnostics go to the stderr buffer instead."
           `((model . ,(or pilish-speak-tts-model "tts-1"))
             (input . ,text)
             (voice . ,(or pilish-speak-voice "default"))
-            (response_format . "wav")
+            ;; PCM is the endpoint's only real streaming format; wav
+            ;; responses are generated-then-sent (TTFB ~9.5s).  The
+            ;; player wraps PCM in its own header (mpv 0.40+ dropped
+            ;; rawaudio demuxer options).
+            (response_format . "pcm")
             (stream_format . "audio"))
           (when pilish-speak-tts-seed
             (list (cons 'seed pilish-speak-tts-seed)))
@@ -277,6 +303,8 @@ nobody will send, holding the queue slot until the reply ends."
                     (when (buffer-live-p errbuf)
                       (kill-buffer errbuf)))))))
       (setq pilish-speak-player--player mpv)
+      ;; PCM from the endpoint needs a container mpv can demux.
+      (process-send-string mpv pilish-speak-player--wav-header)
       (when (> (buffer-size buf) 0)
         (process-send-string mpv (with-current-buffer buf
                                    (buffer-string))))
