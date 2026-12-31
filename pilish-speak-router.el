@@ -38,6 +38,15 @@ try which reads more naturally for code-heavy replies."
   :type '(choice (const sentence) (const paragraph))
   :group 'pilish-speak)
 
+(defcustom pilish-speak-paragraph-max-chars 700
+  "Split paragraph entries longer than this into smaller pieces.
+Neural TTS quality collapses on very long single generations:
+repetition loops and unstable prosody.  Oversized paragraphs are
+cut at sentence boundaries and repacked greedily, so pieces stay as
+large as the limit allows."
+  :type 'integer
+  :group 'pilish-speak)
+
 (defconst pilish-speak--min-sentence-chars 4
   "Sentences shorter than this are extended before speaking.
 Guards against cutting `Mr.' or `e.g.' from the next word;
@@ -192,7 +201,9 @@ in the walk (list -> list_item -> paragraph) and lists go silent.")
                          (not settled))))
       (let* ((raw (buffer-substring-no-properties lo hi))
              (parts (if (eq pilish-speak-chunk-by 'paragraph)
-                        (cons (list raw) nil)
+                        (cons (pilish-speak-router--fit-paragraph
+                               raw pilish-speak-paragraph-max-chars)
+                              nil)
                       (pilish-speak-router--split
                        raw pilish-speak--min-sentence-chars)))
              (sentences (car parts))
@@ -326,6 +337,49 @@ With WITHIN, first descend into WITHIN children and collect TYPE there."
    ((equal type "indented_code_block") "An indented code block.")
    ((equal type "html_block") "Some embedded HTML content.")
    (t nil)))
+
+(defun pilish-speak-router--fit-paragraph (text max-chars)
+  "Return LIST OF pieces for TEXT, none longer than MAX-CHARS.
+Short text is returned whole: paragraph prosody wants one entry.
+Longer text is cut at sentence boundaries and repacked greedily;
+a single sentence exceeding MAX-CHARS is hard-split at spaces."
+  (if (<= (length text) max-chars)
+      (list text)
+    (let* ((parts (pilish-speak-router--split
+                   text pilish-speak--min-sentence-chars))
+           ;; The splitter parks unterminated tails in REST; a size
+           ;; guard must speak every byte it was handed.
+           (sentences (append (car parts)
+                              (let ((r (cdr parts)))
+                                (when (and r (> (length (string-trim r)) 0))
+                                  (list r)))))
+           (pieces nil)
+           (cur ""))
+      (dolist (sentence (mapcar #'string-trim sentences))
+        (dolist (part (pilish-speak-router--hard-split sentence max-chars))
+          (if (and (> (length cur) 0)
+                   (> (+ (length cur) 1 (length part)) max-chars))
+              (progn (push cur pieces) (setq cur part))
+            (setq cur (if (string-empty-p cur) part
+                        (concat cur " " part))))))
+      (when (> (length cur) 0) (push cur pieces))
+      (nreverse pieces))))
+
+(defun pilish-speak-router--hard-split (text max-chars)
+  "Split TEXT at spaces into pieces of at most MAX-CHARS each."
+  (if (<= (length text) max-chars)
+      (list text)
+    (let ((words (split-string text "[ \f\t]+" t))
+          (pieces nil)
+          (cur ""))
+      (dolist (word words)
+        (cond
+         ((string-empty-p cur) (setq cur word))
+         ((> (+ (length cur) 1 (length word)) max-chars)
+          (push cur pieces) (setq cur word))
+         (t (setq cur (concat cur " " word)))))
+      (when (> (length cur) 0) (push cur pieces))
+      (nreverse pieces))))
 
 (provide 'pilish-speak-router)
 ;;; pilish-speak-router.el ends here

@@ -63,6 +63,11 @@ before each block starts, in exchange for more natural delivery):
 
 #+begin_src elisp
 (setq pilish-speak-chunk-by 'paragraph)
+;; Neural TTS degrades on very long generations (repetition loops,
+;; unstable prosody).  Paragraphs over this many characters are cut at
+;; sentence boundaries and repacked; 0-ish values approach sentence
+;; mode through the same code:
+(setq pilish-speak-paragraph-max-chars 700)
 #+end_src
 
 ** Read-aloud rewriting (optional)

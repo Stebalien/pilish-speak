@@ -576,6 +576,30 @@ forever for data, holding the queue slot until the reply's final clear
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
 
+;; ---- paragraph size guard
+
+(ert-deftest pilish-speak-fit-paragraph-whole-when-small ()
+  (should (equal (pilish-speak-router--fit-paragraph "One short thought. Another."
+                                                     100)
+                 (list "One short thought. Another."))))
+
+(ert-deftest pilish-speak-fit-paragraph-cuts-at-sentences ()
+  (let* ((text "Alpha is a sentence with some length to it. Beta is another one of similar size. Gamma ends it all here.")
+         (pieces (pilish-speak-router--fit-paragraph text 60)))
+    (should (> (length pieces) 1))
+    (dolist (p pieces)
+      (should (<= (length p) 60)))
+    ;; Every word survives exactly once.
+    (should (equal (split-string (mapconcat #'identity pieces " ") " +")
+                   (split-string text " +")))))
+
+(ert-deftest pilish-speak-fit-paragraph-hard-splits-long-sentence ()
+  (let ((text (mapconcat #'identity (make-list 100 "word") " ")))
+    (let ((pieces (pilish-speak-router--fit-paragraph text 120)))
+      (should (> (length pieces) 1))
+      (dolist (p pieces)
+        (should (<= (length p) 120))))))
+
 ;; ---- normalize (read-aloud rewriting)
 
 (ert-deftest pilish-speak-normalize-passthrough ()

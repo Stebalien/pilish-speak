@@ -311,6 +311,7 @@ config):
 | pilish-speak-tts-instructions | nil | style hint, variant-dependent |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
+| pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |
 | pilish-speak-normalize-function | nil | read-aloud rewriter, e.g. `pilish-speak-normalize-llm' |
 | pilish-speak-normalize-model | "qwen3_8-flash-next" | rewriter chat model |
