@@ -109,7 +109,12 @@ was dropped otherwise)."
       ;; killed process may die without one, wedging the pump forever.
       (setq pilish-speak--playing nil)
       (funcall pilish-speak-player-stop-function)
-      (pilish-speak--pump))))
+      (pilish-speak--pump)))
+  ;; A prefetch for a cleared entry would otherwise keep the serialized TTS
+  ;; backend generating audio nothing will ever play; orphaned requests pile
+  ;; up and starve the live queue for minutes.
+  (unless pilish-speak-queue
+    (pilish-speak-player-discard)))
 
 ;;;; Pump.
 
