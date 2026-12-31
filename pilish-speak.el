@@ -100,7 +100,10 @@ speech when a second pilish session closed)."
                         (lambda (s)
                           (pilish-speak--normalized-enqueue session s))
                         (lambda (_kind desc)
-                          (pilish-speak--enqueue session desc)))))
+                          ;; RAW: order with respect to the rewriter
+                          ;; without rewriting an announcement.
+                          (pilish-speak--normalized-enqueue
+                           session desc t)))))
                 (puthash index r hash)
                 (push r pilish-speak--active-routers)
                 r)))
@@ -138,15 +141,19 @@ speech when a second pilish session closed)."
 
 ;;;; Per-chat enablement (pilish-speak-mode is buffer-local).
 
-(defun pilish-speak--normalized-enqueue (session text)
+(defun pilish-speak--normalized-enqueue (session text &optional raw)
   "Queue TEXT for speech, through the optional read-aloud rewriter.
 With `pilish-speak-normalize-function' nil this is a direct enqueue;
-otherwise the FIFO gate in that module preserves sentence order."
-  (if pilish-speak-normalize-function
-      (pilish-speak-normalize-request
-       session text
-       (lambda (out) (pilish-speak--enqueue-raw session out)))
-    (pilish-speak--enqueue-raw session text)))
+otherwise the FIFO gate in that module preserves sentence order.
+RAW text (announcements) waits its turn in the gate but is never
+rewritten -- bypassing it used to play an announcement before the
+paragraph that introduced the block."
+  (let ((enqueue (if raw
+                     (lambda (out) (pilish-speak--enqueue session out))
+                   (lambda (out) (pilish-speak--enqueue-raw session out)))))
+    (if pilish-speak-normalize-function
+        (pilish-speak-normalize-request session text enqueue raw)
+      (funcall enqueue text))))
 
 (defun pilish-speak--chat-buffer (proc)
   "Return the chat buffer owning PROC, or nil.  Cached on PROC.

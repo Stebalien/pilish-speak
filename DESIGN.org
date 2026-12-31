@@ -177,8 +177,12 @@ substitution alist (e.g. "gufo").
 
 - table: "There's a table here." (never cell text) — becomes the placeholder
   text of a §5 slot, replaced by the summary when available.
-- code (fenced): "A code block, {N} lines of {lang}." (omit language clause if
-  no ~info_string~). indented_code_block: "An indented code block."
+- code (fenced and indented): SILENT (rev#14).  The prose around a block
+  explains it; a line count narrates nothing the listener wants, and the
+  announcement — enqueued while the introducing paragraph still sat in the
+  rewriter gate — kept playing before that paragraph.  Muting stays
+  gate-ordered regardless: announcements release through the rewriter's
+  FIFO with rewriting skipped, so they can never overtake prose.
 - html: "Some embedded HTML content."
 - Truncation (rev#11): if the message's ~stopReason~ is ~length~ AND an
   unclosed fence swallows the tail at finalize, announce

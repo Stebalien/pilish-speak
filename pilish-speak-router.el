@@ -316,25 +316,11 @@ With WITHIN, first descend into WITHIN children and collect TYPE there."
                 (mapconcat #'identity headers ", ")))
        ((> rows 0) (format "A table with %d rows." rows))
        (t "A table."))))
-   ((equal type "fenced_code_block")
-    (let ((lang (car (mapcar (lambda (n)
-                               (string-trim
-                                (pilish-speak-router--node-text n)))
-                             (pilish-speak-router--children
-                              node "info_string"))))
-          ;; Node text is "```lang\n...\n```": code lines are the
-          ;; newlines minus the one closing the opening fence.
-          (lines (max 0
-                      (let ((count -1))
-                        (dolist (ch (append
-                                     (pilish-speak-router--node-text node)
-                                     nil))
-                          (when (eq ch ?\n) (setq count (1+ count))))
-                        count))))
-      (format "A code block, %d lines%s." lines
-              (if (and lang (> (length lang) 0))
-                  (format " of %s" lang) ""))))
-   ((equal type "indented_code_block") "An indented code block.")
+   ;; Code blocks stay silent: the prose around them explains them.
+   ;; A line count narrates nothing a listener wants ("I can read"),
+   ;; and the announcement kept overtaking the paragraph introducing
+   ;; the block.  nil mutes without unmuting: mute-types still applies.
+   ((equal type "fenced_code_block") nil)
    ((equal type "html_block") "Some embedded HTML content.")
    (t nil)))
 

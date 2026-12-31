@@ -43,7 +43,12 @@ text exactly once, from the same FIFO order the calls came in.
   :group 'pilish-speak-normalize)
 
 (defvar pilish-speak-normalize--queue nil
-  "Pending requests: (SESSION TEXT ON-DONE), release order.")
+  "Pending requests: (SESSION TEXT ON-DONE RAW), release order.
+RAW non-nil skips the rewrite: the text still waits its turn in
+the gate, so announcements cannot overtake the prose queued ahead
+of them -- the rewriter delays prose, and anything bypassing the
+gate plays early (announcements used to beat the paragraph that
+introduced them).")
 
 (defvar pilish-speak-normalize--active nil
   "In-flight request tuple; nil means the gate is idle.
@@ -55,22 +60,32 @@ starts when the first releases or is cleared.")
 person explaining out loud, not like a page being read.
 
 Rules, in priority order:
-- Keep the author's wording and sentence order. Rework only phrases
-  no human would say aloud. Never summarize, compress, editorialize,
-  or change a technical fact.
-- Expand units, abbreviations, and fused technical terms: 9s -> nine
-  seconds, 3GB -> three gigabytes, e.g. -> for example, stderr ->
-  standard error, stdout -> standard output, tmp -> temp.
-- Say symbols and identifiers as words: \"->\" becomes \"to\",
-  \"||\" becomes \"or\"; split camelCase and snake_case.
+- Speak as the author: state their actions in the first person.
+  Telegraphic fragments become natural \"I\" / \"my\" sentences
+  (\"hand-eval missed a paren\" -> \"my hand-eval missed a paren\";
+  \"using mpv\" -> \"I'm using mpv\").
+- Technical content is spoken loosely -- the listener can see the
+  screen and does not need it dictated.  Never read code, commands,
+  file paths, or version numbers aloud: name what they are instead
+  (\"the player file\", \"a git command\", \"some elisp\") and skip
+  them when the surrounding words already carry the meaning.  Here
+  you may rephrase, reorder, or compress for the ear, as long as
+  every technical fact that stays remains true.  Never invent.
+- Prose that is not technical keeps the author's wording and
+  sentence order.  Rework only phrases no human would say aloud;
+  never summarize or editorialize there.
+- Expand units and abbreviations: 9s -> nine seconds, 3GB -> three
+  gigabytes, e.g. -> for example.  When an identifier is the
+  subject rather than scenery, say it as a human would: stderr ->
+  standard error, split camelCase and snake_case, \"->\" -> \"to\".
 - Replace each em-dash with a comma or period; the voice will not
   pause on a dash.
 - When a word's pronunciation is ambiguous, prefer a synonym the
   voice cannot misread: \"live server\" -> \"running server\".
   If a substitution's meaning is not certain, keep the original word.
-- Drop only mechanical details that carry nothing when heard --
-  commit hashes, store paths, URLs -- and repair the words around
-  the hole so the sentence stays grammatical (\"committed as 0b875ac\" -> \"committed\").
+- Drop mechanical details that carry nothing when heard -- commit
+  hashes, store paths, URLs -- and repair the words around the hole
+  so the sentence stays grammatical.
 - Leave text inside quotation marks, including the marks themselves,
   exactly as written: quoted material is cited, not reworded.
 - Remove markdown formatting marks (asterisks, backticks, tildes,
@@ -94,11 +109,15 @@ An active rewrite of SESSION is killed (its caller is not called)."
     (setq pilish-speak-normalize--active nil)
     (pilish-speak-normalize--pump)))
 
-(defun pilish-speak-normalize-request (session text on-done)
+(defun pilish-speak-normalize-request (session text on-done &optional raw)
   "Queue TEXT for rewriting; call ON-DONE with the result in order.
-ON-DONE is skipped if the session is cleared before release."
+ON-DONE is skipped if the session is cleared before release.
+RAW non-nil releases TEXT unchanged at its turn: order without
+rewriting, for generated announcements.  Without a rewriter
+configured, order is inherent and RAW releases immediately."
   (setq pilish-speak-normalize--queue
-        (nconc pilish-speak-normalize--queue (list (list session text on-done))))
+        (nconc pilish-speak-normalize--queue
+               (list (list session text on-done raw))))
   (pilish-speak-normalize--pump))
 
 (defun pilish-speak-normalize--pump ()
@@ -107,7 +126,8 @@ ON-DONE is skipped if the session is cleared before release."
              pilish-speak-normalize--queue)
     (let ((req (pop pilish-speak-normalize--queue)))
       (setq pilish-speak-normalize--active req)
-      (if (not pilish-speak-normalize-function)
+      (if (or (nth 3 req)                 ; raw: gate order only
+              (not pilish-speak-normalize-function))
           (progn (funcall (nth 2 req) (nth 1 req))
                  (setq pilish-speak-normalize--active nil)
                  (pilish-speak-normalize--pump))

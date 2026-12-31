@@ -84,8 +84,12 @@ the router and the TTS queue:
 #+end_src
 
 The rewriter is a small chat-completions call per sentence (same
-server as the TTS endpoint).  Rewrites release strictly in sentence
-order, and on any failure — timeout included — the original text is
+server as the TTS endpoint).  It speaks in the first person ("I'm
+using mpv", not "using mpv") and treats technical content loosely —
+incidental paths, commands, and code fragments become what they are
+("the player file", "a git command") or vanish — while non-technical
+prose keeps its wording and order.  Rewrites release strictly in
+sentence order, and on any failure — timeout included — the original text is
 spoken: rewriting can delay a sentence but never mangle or silence it.
 Any function matching ~(TEXT ON-DONE)~ can be used instead;
 ~pilish-speak-normalize-function~ nil (the default) disables it.

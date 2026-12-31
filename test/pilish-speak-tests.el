@@ -139,7 +139,8 @@
             (should-not (string-search "println" heard))
             (should (string-search "A table: Fruit, Color, with 3 rows."
                                    heard))
-            (should (string-search "A code block, 4 lines of rust." heard)))
+            ;; Code blocks are silent: prose explains them.
+            (should-not (string-search "code block" heard)))
           (should-not pilish-speak-queue))
       (delete-process proc))))
 
@@ -198,8 +199,8 @@
             (should (string-search "Lead prose." heard))
             (should (string-search "Middle prose." heard))
             (should (string-search "Tail prose." heard))
-            (should (string-search "code block" heard))
-            (should (string-search "An indented code block." heard))))
+            ;; Both code forms are silent now.
+            (should-not (string-search "code block" heard))))
       (delete-process proc))))
 
 (ert-deftest pilish-speak-quoted-table ()
@@ -664,6 +665,33 @@ the first and last words of a reply from being clipped."
         (should (<= (length p) 120))))))
 
 ;; ---- normalize (read-aloud rewriting)
+
+(ert-deftest pilish-speak-normalize-raw-waits-its-turn ()
+  "A RAW request (announcement) releases at its gate position, not
+before an in-flight rewrite: bypassing the gate played a code
+announcement before the paragraph introducing the block."
+  (let ((pilish-speak-normalize--queue nil)
+        (pilish-speak-normalize--active nil)
+        (pending nil)
+        (released nil))
+    (unwind-protect
+        (progn
+          (setq pilish-speak-normalize-function
+                (lambda (text on-done)
+                  (push (cons text on-done) pending)))
+          (pilish-speak-normalize-request 's "prose"
+                                          (lambda (o) (push o released)))
+          (should (= (length pending) 1))
+          ;; Announcement arrives while the rewrite is in flight.
+          (pilish-speak-normalize-request
+           's "A table." (lambda (o) (push o released)) t)
+          (should (= (length pending) 1)) ; raw must NOT overtake
+          ;; The rewrite finishes; raw follows it, in request order.
+          (let ((cb (cdr (pop pending))))
+            (funcall cb "rewritten prose"))
+          (should (equal released '("A table." "rewritten prose")))
+          (should-not pilish-speak-normalize--queue))
+      (setq pilish-speak-normalize-function nil))))
 
 (ert-deftest pilish-speak-normalize-passthrough ()
   "With no rewriter configured, release is immediate and unchanged."
