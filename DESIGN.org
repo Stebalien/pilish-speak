@@ -251,15 +251,24 @@ spoken in the assistant's voice.
 
 - Never ~sh -c "curl ... | mpv -"~: ~delete-process~ would signal the shell
   and orphan a playing mpv/curl, breaking both silence and failure detection.
-- Flow per spoken entry: async HTTP (curl-to-buffer or url-retrieve) →
-  check status + content-type → if audio OK, ~make-process~ a fresh
-  ~(mpv --really-quiet --no-terminal -)~ (binary stdin, :connection-type
-  pipe) and ~process-send-string~ the bytes; kill = ~delete-process~ on mpv
-  itself → silence ≤100ms. Cancel mid-fetch = kill the fetch process.
-- [open] measure pcm_s16le→paplay vs mp3→mpv for first-audio latency; pick
-  by numbers.
-- Fallback backend: ~espeak-ng~ (single process, same kill story) so the
-  package works with the TTS server down.
+- Flow per spoken entry: async curl (binary, pipe) streams ~pcm~; a fresh
+  ~(mpv --no-config --no-terminal -)~ receives a self-written 44-byte WAV
+  header (24 kHz mono 16-bit, sizes 0xFFFFFFFF) then the PCM bytes as they
+  arrive; kill = ~delete-process~ on mpv → silence ≤100ms. Cancel mid-fetch
+  = kill the fetch process.
+- Format measurements (qwen3-tts-base, 365-char sentence):
+  | request                       | TTFB | streams?                    |
+  | wav + stream_format=audio     | 9.5s | no (generated, then sent)   |
+  | pcm + stream_format=audio     | 0.3s | yes                         |
+  | pcm + stream_format=sse       | 0.0s | yes (base64 framing, extra) |
+  ~--really-quiet~ is never passed: it suppresses the messages that explain
+  early exits; mpv stderr is captured and non-zero exits ride the done
+  callback. Raw PCM needs the header: mpv ≥ 0.40 removed rawaudio demuxer
+  options.
+- Prefetch: exactly one sentence ahead IN QUEUE ORDER (pump-driven after
+  start consumes the slot). Both enqueue-thrash (replace on every arrival)
+  and a no-op-while-anything-fetches guard each, alone, starved the next
+  entry to a cold fetch and made the server log 499s.
 - Serial pump: exactly one playing process; queue behind it.
 
 ** 6.3 Failure policy (session-scoped, rev#12)
@@ -344,7 +353,7 @@ config):
 pilish-speak.el        mode, config, lifecycle (attach/teardown), event observer
 pilish-speak-router.el hidden buffers/parsers, region walk, hold-line rule
 pilish-speak-speak.el  cleanup → slots/queue
-pilish-speak-player.el fetch + mpv/paplay/espeak backends, serial pump
+pilish-speak-player.el curl(PCM) + mpv with self-written WAV header, serial pump
 pilish-speak-summarize.el stage-2 jobs + cache + injection caps
 test/pilish-speak-tests.el  (batch ert, fixtures)
 #+end_example
@@ -353,7 +362,7 @@ test/pilish-speak-tests.el  (batch ert, fixtures)
 
 * 12. Open questions
 
-- [open] response_format/latency measurement (wav-pipe vs mp3-mpv).
+- [done] response_format measured: PCM streams, wav does not (§6.2).
 - [open] list announcement policy; per-session mute/focus beyond §6.1.
 - [open] summary cache eviction; skip-summaries-on-tool-turns policy.
 - [open] pronunciation substitutions.
