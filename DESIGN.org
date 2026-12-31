@@ -188,12 +188,30 @@ substitution alist (e.g. "gufo").
 - Templates: defcustom alist (block-type → function receiving (lang lines))
   so users own the policy.
 
-* 5. Stage 2: table summaries via small model  [v1 flag, default on]
+* 5. Stage 2: table descriptions  [v1: structural default; model optional]
+
+Three tiers, ~pilish-speak-table-description~:
+- ~structural~ (DEFAULT v1): deterministic, zero-cost, zero-injection — read
+  the settled ~pipe_table~'s ~pipe_table_header~ cells + row count via the
+  tree-sitter node we already have: "A table: fruit, color \u2014 3 rows."
+  (Screen-reader practice; no model on the critical path at all.)
+- ~model~: additionally request a one/two-sentence gloss (rules below).
+- ~nil~: bare announcement.
+
+Model choice (decision): *reuse the session's main model*
+(~pilish-speak-summary-model~ defaults to it). Summaries issue at
+~message_end~, when the main model is idle, so reuse costs ~0 RAM and 0
+swap. A dedicated tiny model behind llama-swap unloads/reloads in BOTH
+directions on every code↔summary alternance (swap thrash); only worth it
+with real co-residency headroom or a ~1.5 GiB-class model (Qwen3-1.7B tier
+or better \u2014 0.6B-class models hallucinate values on nontrivial tables).
+Structural mode is the graceful fallback whenever a model gloss fails
+or times out.
 
 Queue placeholder slots (rev#5 — the plain FIFO could not order summaries):
 - When a table settles: enqueue a *slot entry* ~(list :session S :msg M
-  :text <announcement> :summary nil :done nil)~ at that position. Playback
-  consumes slots like text.
+  :text <structural-or-bare> :summary nil :done nil)~ at that position.
+  Playback consumes slots like text.
 - Summary jobs are ISSUED AT ~message_end~ of the owning message (rev#17:
   not during streaming — keeps the gufo GPU clear for TTS during the reply).
 - If a summary resolves BEFORE its slot starts playing: slot speaks
@@ -279,8 +297,8 @@ spoken in the assistant's voice.
 | pilish-speak-voice | "af_heart" | voice id |
 | pilish-speak-response-format | wav | [open: measure] |
 | pilish-speak-flush-interval | 0.05 | router timer |
-| pilish-speak-summarize-tables | t | stage-2 |
-| pilish-speak-summary-model | "qwen3-4b" [placeholder] | summarizer |
+| pilish-speak-table-description | structural | nil \| structural \| model |
+| pilish-speak-summary-model | session model | used when tier = model |
 | pilish-speak-summary-max-chars | 220 | injection cap (§5) |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |
 | pilish-speak-barge-resume | 3 | seconds |
