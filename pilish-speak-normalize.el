@@ -55,9 +55,11 @@ like explaining out loud rather than reading off a page.
 Expand units and abbreviations (9s -> nine seconds, 3GB -> three
 gigabytes, e.g. -> for example), render symbols as words (-> becomes
 \"to\", || becomes \"or\"), split camelCase and snake_case identifiers
-into words, and say fused or abbreviated technical terms the way a
+into words, say fused or abbreviated technical terms the way a
 human would (stderr -> standard error, stdout -> standard output,
-tmp -> temp).  Drop markdown syntax.  Keep the author's wording and
+tmp -> temp), and replace em-dashes with a comma or period,
+whichever suits the sentence (the voice does not pause on a dash).
+Drop markdown syntax.  Keep the author's wording and
 sentence order; only minimally rework a phrase no human would say
 aloud.  You may drop purely mechanical details that carry nothing
 when heard (commit hashes, store paths, URLs),
