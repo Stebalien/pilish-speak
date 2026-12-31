@@ -75,15 +75,13 @@ requests raw PCM."
 
 (defcustom pilish-speak-stream-audio t
   "Feed mpv while the endpoint generates, instead of fetch-then-play.
-With t the request asks the endpoint for streamed raw PCM and mpv
-starts about as soon as the first bytes land, so the first sentence
-begins speaking in well under a second on a warm model.  With nil,
-each sentence is fetched whole as WAV before playback."
+With t the endpoint streams WAV (`stream_format' audio) and mpv
+plays from the pipe as bytes arrive: first words speak well under a
+second into a warm request.  With nil, each sentence is fetched
+whole before playback.  (Do NOT ask the endpoint for raw PCM into
+mpv: mpv >= 0.40 removed its rawaudio demuxer options and exits on
+an unknown-option fatal error.)"
   :type 'boolean :group 'pilish-speak-player)
-
-(defcustom pilish-speak-pcm-sample-rate 24000
-  "Sample rate of streamed PCM audio; Qwen3-TTS serves 24000 Hz mono s16."
-  :type 'natural :group 'pilish-speak-player)
 
 (defcustom pilish-speak-playback-speed nil
   "Playback rate multiplier for mpv, or nil for 1.0.
@@ -212,12 +210,6 @@ from its buffer, an in-flight one is adopted and piped live."
   "mpv argv reading audio from stdin."
   (append
    (list "mpv" "--really-quiet" "--no-terminal")
-   (when (and pilish-speak-stream-audio (eq pilish-speak-backend 'mpv))
-     (list "--demuxer=rawaudio"
-           "--rawaudio-format=s16"
-           "--rawaudio-channels=1"
-           (format "--rawaudio-rate=%d"
-                   (or pilish-speak-pcm-sample-rate 24000))))
    (when pilish-speak-playback-speed
      (list (format "--speed=%g" pilish-speak-playback-speed)))
    (list "-")))
@@ -236,9 +228,7 @@ from its buffer, an in-flight one is adopted and piped live."
             (input . ,text)
             (voice . ,(or pilish-speak-voice "default"))
             (response_format .
-             ,(if pilish-speak-stream-audio
-                  "pcm"
-                (or pilish-speak-response-format "wav")))
+             ,(or pilish-speak-response-format "wav"))
             ,@(when pilish-speak-stream-audio
                 '((stream_format . "audio"))))
           (when pilish-speak-tts-temperature
@@ -284,11 +274,10 @@ from its buffer, an in-flight one is adopted and piped live."
                              (process-exit-status proc)))))))))))
 
 (defun pilish-speak-player--play-from (buf fetch done)
-  "Stream PCM from BUF plus live FETCH into mpv as bytes arrive.
-FETCH may be nil for an already-fetched buffer.  mpv's exit calls
-DONE; a failed fetch kills mpv and reports the error.  First bytes
-reach the speaker milliseconds into a warm request, so playback
-starts while the server is still generating."
+  "Stream WAV from BUF plus live FETCH into mpv as bytes arrive.
+FETCH may be nil for an already-fetched buffer.  mpv demuxes the
+growing pipe (WAV header first, unknown size is fine) and its exit
+calls DONE; a failed fetch kills mpv and reports."
   (if (not (buffer-live-p buf))
       (pilish-speak-player--finish done "fetch buffer gone")
     (let ((mpv (make-process

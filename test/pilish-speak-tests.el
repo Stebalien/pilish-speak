@@ -435,28 +435,17 @@ Elisp; the observer once muted every reply tail this way."
       (should-not (string-search "instructions" body)))))
 
 (ert-deftest pilish-speak-curl-command-streaming ()
-  "Streaming mode asks for raw PCM; nil falls back to WAV."
+  "Streaming adds stream_format; the container stays configurable WAV.
+Raw PCM into mpv is a trap: mpv >= 0.40 removed rawaudio options."
   (let ((pilish-speak-stream-audio t))
     (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
-      (should (string-search "\"response_format\":\"pcm\"" body))
+      (should (string-search "\"response_format\":\"wav\"" body))
       (should (string-search "\"stream_format\":\"audio\"" body))))
   (let ((pilish-speak-stream-audio nil)
         (pilish-speak-response-format "opus"))
     (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
       (should (string-search "\"response_format\":\"opus\"" body))
       (should-not (string-search "stream_format" body)))))
-
-(ert-deftest pilish-speak-mpv-command-streaming ()
-  "Streamed PCM needs rawaudio demuxer args matching the endpoint."
-  (let ((pilish-speak-stream-audio t)
-        (pilish-speak-pcm-sample-rate 24000))
-    (let ((argv (pilish-speak-player--mpv-command)))
-      (should (member "--demuxer=rawaudio" argv))
-      (should (member "--rawaudio-format=s16" argv))
-      (should (member "--rawaudio-rate=24000" argv))))
-  (let ((pilish-speak-stream-audio nil))
-    (should-not (member "--demuxer=rawaudio"
-                        (pilish-speak-player--mpv-command)))))
 
 (ert-deftest pilish-speak-session-tag-survives-name-reuse ()
   "A process reusing a dead session's name must not inherit its queue.
