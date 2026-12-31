@@ -1,0 +1,71 @@
+#+title: pilish-speak — spoken replies for Pi in Emacs
+
+Minor mode that speaks Pi's assistant replies (via [[https://github.com/adamnelson/pilish][pilish]]) out loud, with a
+persistent speak / don't-speak toggle rather than per-response hotkeys.
+
+* Architecture
+
+Two-stage speech pipeline (as used by screen readers and voice-mode chatbots):
+
+  RPC events → block router → [optional small-model rewriter] → TTS backend
+
+** Input: pilish event seam
+
+pilish runs ~pi --mode rpc~ and exposes ~pilish-process-event-functions~
+(pilish-core.el) — an observer hook over raw JSON events: ~message_start~,
+~assistantMessageEvent~ (~text_start~/~text_delta~/~text_end~), ~message_end~.
+We observe, never consume.
+
+Because we tap the RPC stream, we see *structured blocks*, not rendered text:
+no TUI chrome, no re-parsing markdown out of the chat buffer.
+
+** Stage 1: deterministic block router
+
+Routes assistant content by block type, speaks streaming sentence-chunks of
+prose live:
+
+| block        | speech                                             |
+|--------------|----------------------------------------------------|
+| prose        | stream sentence-by-sentence                        |
+| code         | "Code block, 14 lines of Rust." (never read aloud) |
+| table        | brief reference + optional stage-2 summary         |
+| thinking     | skipped                                            |
+| tool output  | counted/summarized, not read                       |
+| URL / inline math | tiny frontend rewrite ("link", "x squared")  |
+
+** Stage 2: small-model rewriter (opt-in, off the critical path)
+
+Fast model on the local inference server rewrites layout-dependent content
+(tables, long lists) into one spoken sentence — "read-aloud rewriting".
+- fired per block (or per message tail for table-heavy replies), ~300ms
+- prose keeps streaming while it runs; summary lands in the message's queue
+- cached by block hash
+- rewriter prompt follows write-for-the-ear rules (short sentences, no lists)
+
+Rationale: rules handle ~90% for free; the model only does content
+compression, never per-sentence rewrites (latency + mush).
+
+** Playback
+
+Sentence queue → TTS backend (default: OpenAI-compatible ~/v1/audio/speech~
+on the local server, piped to a single ~mpv~ subprocess). Toggle off or ESC
+kills the player and clears the queue: silence is immediate.
+
+* Design status / open questions
+
+- [ ] block boundary fidelity: does pi's RPC stream let us detect block
+      boundaries (text_start/delta/end per content block) precisely enough
+      to route tables before speaking? verify against live events
+- [ ] sentence chunker: `.` heuristic vs. minor-mode-safe boundary detection;
+      must not chunk inside code fences (moot if routing by block)
+- [ ] queue ordering vs. summary latency (placeholder phrase vs. speak at
+      message_end)
+- [ ] TTS backend protocol (server, voice, format)
+- [ ] globalized mode vs. per-buffer; multi-session (several pilish chats)
+      — one shared queue or per-session?
+- [ ] barge-in: pause speech when the user starts typing?
+- [ ] STT (dictation) in the same package or separate?
+
+* License
+
+GPL-3.0
