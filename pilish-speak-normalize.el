@@ -158,10 +158,15 @@ silence speech.  REQ is unused by this implementation."
                          (with-current-buffer buf
                            (ignore-errors
                             (let* ((resp (json-read))
-                                   (first (car (cdr (assq 'choices resp))))
-                                   (content (cdr (assq 'content
-                                                       (cdr (assq 'message
-                                                                  first))))))
+                                   ;; JSON arrays parse as vectors.
+                                   (choices (cdr (assq 'choices resp)))
+                                   (first (and (vectorp choices)
+                                               (> (length choices) 0)
+                                               (aref choices 0)))
+                                   (content (and (consp first)
+                                                 (cdr (assq 'content
+                                                            (cdr (assq 'message
+                                                                       first)))))))
                               (and (stringp content)
                                    (> (length (string-trim content)) 0)
                                    (string-trim content))))))))
