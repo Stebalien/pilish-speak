@@ -49,21 +49,6 @@ weights.  Example: \"Speak in a calm, steady, conversational tone.\""
   :type '(choice (const :tag "none" nil) string)
   :group 'pilish-speak-player)
 
-(defcustom pilish-speak-tts-timeout 120
-  "Seconds to wait for a speech response.
-Cold llama-swap swaps can push first-audio latency well past 30s."
-  :type 'number :group 'pilish-speak-player)
-
-(defcustom pilish-speak-stream-audio t
-  "Feed mpv while the endpoint generates, instead of fetch-then-play.
-With t the endpoint streams WAV (`stream_format' audio) and mpv
-plays from the pipe as bytes arrive: first words speak well under a
-second into a warm request.  With nil, each sentence is fetched
-whole before playback.  (Do NOT ask the endpoint for raw PCM into
-mpv: mpv >= 0.40 removed its rawaudio demuxer options and exits on
-an unknown-option fatal error.)"
-  :type 'boolean :group 'pilish-speak-player)
-
 (defcustom pilish-speak-playback-speed nil
   "Playback rate multiplier for mpv, or nil for 1.0.
 The Qwen3-TTS endpoint rejects a \=`speed\=` request field, but mpv can
@@ -74,7 +59,6 @@ narration."
 
 (defvar pilish-speak-player--fetch nil "Fetching curl process.")
 (defvar pilish-speak-player--player nil "Playing mpv process.")
-(defvar pilish-speak-player--buf nil "Fetch output buffer.")
 (defvar pilish-speak-player--prepared nil
   "Prefetched audio as (TEXT . BUFFER), or nil.")
 (defvar pilish-speak-player--prepare-fetch nil
@@ -91,10 +75,7 @@ to drop it."
   (dolist (p (list pilish-speak-player--fetch pilish-speak-player--player))
     (when (and p (process-live-p p)) (delete-process p)))
   (setq pilish-speak-player--fetch nil
-        pilish-speak-player--player nil)
-  (when (and pilish-speak-player--buf (buffer-live-p pilish-speak-player--buf))
-    (kill-buffer pilish-speak-player--buf))
-  (setq pilish-speak-player--buf nil))
+        pilish-speak-player--player nil))
 
 (defun pilish-speak-player-discard ()
   "Drop prefetched audio and any in-flight prefetch request."
@@ -158,22 +139,17 @@ from its buffer, an in-flight one is adopted and piped live."
            (buffer-live-p (cdr pilish-speak-player--prepared)))
       (let ((buf (cdr (prog1 pilish-speak-player--prepared
                         (setq pilish-speak-player--prepared nil)))))
-        (if pilish-speak-stream-audio
-            (pilish-speak-player--play-from buf nil done)
-          (pilish-speak-player--mpv-play buf done))))
+        (pilish-speak-player--play-from buf nil done)))
      ((and pf (string= (process-get pf 'pilish-speak-text) text))
       (setq pilish-speak-player--prepare-fetch nil)
-      (if pilish-speak-stream-audio
-          (pilish-speak-player--play-from
-           (process-get pf 'pilish-speak-buf) pf done)
-        (pilish-speak-player--await-and-play pf done)))
+      (pilish-speak-player--play-from
+       (process-get pf 'pilish-speak-buf) pf done))
      (t (pilish-speak-player--mpv text done)))))
 
 (defun pilish-speak-player--finish (done error)
   "Run DONE with ERROR unless DONE is nil; clear process refs."
   (setq pilish-speak-player--fetch nil
-        pilish-speak-player--player nil
-        pilish-speak-player--buf nil)
+        pilish-speak-player--player nil)
   (when done (funcall done error)))
 
 (defun pilish-speak-player--mpv-command ()
@@ -187,8 +163,7 @@ from its buffer, an in-flight one is adopted and piped live."
 (defun pilish-speak-player--curl-command (text)
   "curl argv requesting TEXT as speech from the endpoint."
   (list "curl" "--silent" "--show-error" "--fail"
-        "--max-time"
-        (number-to-string (or pilish-speak-tts-timeout 120))
+        "--max-time" "120"
         pilish-speak-tts-url
         "--header" "Content-Type: application/json"
         "--data"
@@ -198,8 +173,7 @@ from its buffer, an in-flight one is adopted and piped live."
             (input . ,text)
             (voice . ,(or pilish-speak-voice "default"))
             (response_format . "wav")
-            ,@(when pilish-speak-stream-audio
-                '((stream_format . "audio"))))
+            (stream_format . "audio"))
           (when pilish-speak-tts-seed
             (list (cons 'seed pilish-speak-tts-seed)))
           (when pilish-speak-tts-instructions
@@ -241,26 +215,10 @@ mpv's stdin as corrupt audio bytes."
       proc)))
 
 (defun pilish-speak-player--mpv (text done)
-  "Play TEXT: stream into mpv live, or fetch-then-play when not streaming."
+  "Fetch TEXT's audio and stream it into mpv as bytes arrive."
   (let ((buf (generate-new-buffer " *pilish-speak-fetch*")))
-    (setq pilish-speak-player--buf buf)
-    (let ((fetch (pilish-speak-player--start-fetch text buf)))
-      (if pilish-speak-stream-audio
-          (pilish-speak-player--play-from buf fetch done)
-        (setq pilish-speak-player--fetch fetch)
-        (set-process-sentinel
-         fetch
-         (lambda (proc _event)
-           (when (and (memq (process-status proc) '(exit signal))
-                      (eq proc pilish-speak-player--fetch))
-             (if (and (eq (process-status proc) 'exit)
-                      (zerop (process-exit-status proc)))
-                 (progn
-                   (pilish-speak-player--kill-stderr proc)
-                   (pilish-speak-player--mpv-play buf done))
-               (prog1 (pilish-speak-player--finish
-                       done (pilish-speak-player--fetch-error proc))
-                 (pilish-speak-player--kill-stderr proc))))))))))
+    (pilish-speak-player--play-from
+     buf (pilish-speak-player--start-fetch text buf) done)))
 
 (defun pilish-speak-player--play-from (buf fetch done)
   "Stream WAV from BUF plus live FETCH into mpv as bytes arrive.
@@ -329,52 +287,6 @@ nobody will send, holding the queue slot until the reply ends."
           (unless (process-live-p fetch)
             (funcall fetch-finished fetch)))))))
 
-(defun pilish-speak-player--await-and-play (fetch done)
-  "Non-streaming adoption: play FETCH's whole buffer once complete."
-  (let ((buf (process-get fetch 'pilish-speak-buf)))
-    (setq pilish-speak-player--fetch fetch)
-    (set-process-sentinel
-     fetch
-     (lambda (proc _event)
-       (when (and (memq (process-status proc) '(exit signal))
-                  (eq proc pilish-speak-player--fetch))
-         (if (and (eq (process-status proc) 'exit)
-                  (zerop (process-exit-status proc)))
-             (progn
-               (pilish-speak-player--kill-stderr proc)
-               (pilish-speak-player--mpv-play buf done))
-           (prog1 (pilish-speak-player--finish
-                   done (pilish-speak-player--fetch-error proc))
-             (pilish-speak-player--kill-stderr proc)
-             (when (buffer-live-p buf) (kill-buffer buf)))))))))
-
-(defun pilish-speak-player--mpv-play (buf done)
-  "Stream fetched audio in BUF into a new mpv process."
-  (if (not (buffer-live-p buf))
-      (pilish-speak-player--finish done "fetch buffer gone")
-    (let ((audio (with-current-buffer buf (buffer-string))))
-      (setq pilish-speak-player--player
-            (make-process
-             :name "pilish-speak-mpv"
-             :noquery t
-             :coding 'binary
-             :connection-type 'pipe
-             :command (append
-                       (list "mpv" "--really-quiet" "--no-terminal")
-                       (when pilish-speak-playback-speed
-                         (list (format "--speed=%g"
-                                       pilish-speak-playback-speed)))
-                       (list "-"))
-             :sentinel
-             (lambda (proc _event)
-               ;; Sentinels fire on start too; exit OR signal (kills)
-               ;; complete the entry so the pump always advances.
-               (when (and (memq (process-status proc) '(exit signal))
-                          (eq proc pilish-speak-player--player))
-                 (pilish-speak-player--finish done nil)))))
-      (process-send-string pilish-speak-player--player audio)
-      (process-send-eof pilish-speak-player--player)
-      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (provide 'pilish-speak-player)
 ;;; pilish-speak-player.el ends here

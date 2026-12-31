@@ -28,9 +28,10 @@ gets (KIND DESC)."
   (armed-at 0) (spoken-end 0) (announced-end 0)
   (finalized nil) (on-speak nil) (on-announce nil))
 
-(defcustom pilish-speak-min-sentence-chars 4
-  "Do not emit a spoken sentence shorter than this; extend it instead."
-  :type 'integer :group 'pilish-speak)
+(defconst pilish-speak--min-sentence-chars 4
+  "Sentences shorter than this are extended before speaking.
+Guards against cutting `Mr.' or `e.g.' from the next word;
+`Ok.' passes at exactly four including its terminator.")
 
 (defun pilish-speak-router-create (on-speak on-announce)
   "Make a router with callbacks ON-SPEAK and ON-ANNOUNCE."
@@ -175,7 +176,7 @@ warn when we spoke text the provider rewrote."
     (when (> hi lo)
       (let* ((raw (buffer-substring-no-properties lo hi))
              (parts (pilish-speak-router--split raw
-                                                pilish-speak-min-sentence-chars))
+                                                pilish-speak--min-sentence-chars))
              (sentences (car parts))
              (rest (cdr parts)))
         (when settled

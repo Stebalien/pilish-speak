@@ -24,6 +24,7 @@ Each entry is a plist :id :session :text.  Newest at the end.")
 (defvar pilish-speak--next-id 0
   "Slot id counter.")
 
+(declare-function pilish-speak-player-discard "pilish-speak-player")
 (defvar pilish-speak-player-start-function #'ignore
   "Called as (FUNCTION TEXT DONE), DONE being (CALLBACK &optional ERROR).
 Set to a real backend by `pilish-speak-player.el'; tests bind it.")

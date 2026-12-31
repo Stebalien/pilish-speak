@@ -108,7 +108,7 @@ State per router: ~spoken-end~ (buffer position, monotonic),
 ~announced-end~ (position through which non-prose announcements were queued),
 ~armed-at~ (position from which speaking is allowed, §7 mid-enable).
 
-Flush (timer, ≥ ~pilish-speak-flush-interval~ 0.05s apart, outside the filter):
+Flush (fixed 0.05s timer, outside the filter):
 1. Parse; blocks = document children with ~section~ flattened, in order,
    whitespace-only dropped.
 2. *Settlement*: a block is settled iff it is not the last block, OR the
@@ -160,9 +160,9 @@ domains). New, implementable spec:
   no fence/table can live inside a paragraph (probe-verified property).
 - Emit on ~(?<=[.!?…])[)"'”’]*[ \t]*\n?[ \t]+~ ; plus at settlement (flush
   remainder up to block end, subject to hold rule for the live tail).
-- ~pilish-speak-min-sentence-chars~ (default 4): chunks shorter than this are
-  prepended to the next; a block-settling remainder shorter than this is
-  spoken anyway (don't strand it).
+- Minimum sentence length (internal constant, 4 chars): chunks shorter
+  than this are prepended to the next; a block-settling remainder shorter
+  than this is spoken anyway (don't strand it).
 - Strip leading ordered/unordered list markers ("1. ", "- ") that arrive as
   paragraphs (GFM loose items edge cases). [open] speak ordinals as words.
 
@@ -300,8 +300,6 @@ config):
 | pilish-speak-voice | "ryan" | baked-in speaker |
 | pilish-speak-tts-seed | nil | fixed seed => steady prosody |
 | pilish-speak-tts-instructions | nil | style hint, variant-dependent |
-| pilish-speak-tts-timeout | 120 | curl --max-time, seconds |
-| pilish-speak-stream-audio | t | streamed WAV vs fetch-then-play |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-flush-interval | 0.05 | router timer |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |

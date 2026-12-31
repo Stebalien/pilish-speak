@@ -54,15 +54,14 @@
   "Speak Pi replies streamed through pilish."
   :group 'processes)
 
-(defcustom pilish-speak-flush-interval 0.05
-  "Seconds between router flushes (parses happen here, not in the filter)."
-  :type 'float :group 'pilish-speak)
-
 (defvar pilish-speak--active-routers nil
   "All live routers; for teardown and flush scheduling.")
 
 (defvar pilish-speak--dirty nil
   "Routers with new data since the last flush.")
+
+(defconst pilish-speak--flush-interval 0.05
+  "Seconds between router flushes; parsing never runs in the filter.")
 
 (defvar pilish-speak--flush-timer nil)
 
@@ -123,7 +122,7 @@ speech when a second pilish session closed)."
     (cl-pushnew r pilish-speak--dirty)
     (unless pilish-speak--flush-timer
       (setq pilish-speak--flush-timer
-            (run-at-time pilish-speak-flush-interval nil
+            (run-at-time pilish-speak--flush-interval nil
                          #'pilish-speak--flush-tick)))))
 
 (defun pilish-speak--flush-tick ()
