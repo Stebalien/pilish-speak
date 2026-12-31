@@ -575,5 +575,68 @@ forever for data, holding the queue slot until the reply's final clear
                 (should-not (buffer-live-p buf)))))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+
+;; ---- normalize (read-aloud rewriting)
+
+(ert-deftest pilish-speak-normalize-passthrough ()
+  "With no rewriter configured, release is immediate and unchanged."
+  (let ((pilish-speak-normalize-function nil)
+        (pilish-speak-normalize--queue nil)
+        (pilish-speak-normalize--active nil)
+        (pilish-speak-normalize--busy nil)
+        (out nil))
+    (pilish-speak-normalize-request 's "raw text" (lambda (x) (push x out)))
+    (should (equal out '("raw text")))))
+
+(ert-deftest pilish-speak-normalize-serializes-and-preserves-order ()
+  "One rewrite at a time; releases arrive in request order."
+  (let ((pilish-speak-normalize--queue nil)
+        (pilish-speak-normalize--active nil)
+        (pilish-speak-normalize--busy nil)
+        (seen '())
+        (callbacks '()))
+    (setq pilish-speak-normalize-function
+          (lambda (text on-done _req)
+            (push (cons text on-done) callbacks)))
+    (unwind-protect
+        (progn
+          (pilish-speak-normalize-request 's "one"
+            (lambda (x) (push x seen)))
+          (should (= (length callbacks) 1))
+          (pilish-speak-normalize-request 's "two"
+            (lambda (x) (push x seen)))
+          ;; The second waits for the first to release.
+          (should (= (length callbacks) 1))
+          (funcall (cdr (nth 0 callbacks)) "ONE!")
+          (pilish-speak-normalize--pump)
+          (funcall (cdr (nth 0 callbacks)) "TWO!")
+          (should (equal seen '("TWO!" "ONE!"))))
+      (setq pilish-speak-normalize-function nil)))
+  (setq pilish-speak-normalize-function nil))
+
+(ert-deftest pilish-speak-normalize-reset-drops-stale-release ()
+  "A cleared session never hears from an in-flight or queued rewrite."
+  (let ((pilish-speak-normalize--queue nil)
+        (pilish-speak-normalize--active nil)
+        (pilish-speak-normalize--busy nil)
+        (seen '())
+        (callbacks '()))
+    (setq pilish-speak-normalize-function
+          (lambda (text on-done _req)
+            (push (cons text on-done) callbacks)))
+    (unwind-protect
+        (progn
+          (pilish-speak-normalize-request 'mine "one"
+            (lambda (x) (push x seen)))
+          (pilish-speak-normalize-request 'mine "two"
+            (lambda (x) (push x seen)))
+          (pilish-speak-normalize-reset 'mine)
+          ;; The in-flight release arrives after the clear: dropped.
+          (funcall (cdr (nth 0 callbacks)) "LATE")
+          (should (equal seen '()))
+          (should-not pilish-speak-normalize--queue))
+      (setq pilish-speak-normalize-function nil)))
+  (setq pilish-speak-normalize-function nil))
+
 (provide 'pilish-speak-tests)
 ;;; pilish-speak-tests.el ends here

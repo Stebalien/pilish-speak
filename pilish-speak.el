@@ -97,7 +97,8 @@ speech when a second pilish session closed)."
         (let ((session (pilish-speak--session proc)))
           (or (gethash index hash)
               (let ((r (pilish-speak-router-create
-                        (lambda (s) (pilish-speak--enqueue-raw session s))
+                        (lambda (s)
+                          (pilish-speak--normalized-enqueue session s))
                         (lambda (_kind desc)
                           (pilish-speak--enqueue session desc)))))
                 (puthash index r hash)
@@ -136,6 +137,16 @@ speech when a second pilish session closed)."
         (pilish-speak-router-flush r)))))
 
 ;;;; Per-chat enablement (pilish-speak-mode is buffer-local).
+
+(defun pilish-speak--normalized-enqueue (session text)
+  "Queue TEXT for speech, through the optional read-aloud rewriter.
+With `pilish-speak-normalize-function' nil this is a direct enqueue;
+otherwise the FIFO gate in that module preserves sentence order."
+  (if pilish-speak-normalize-function
+      (pilish-speak-normalize-request
+       session text
+       (lambda (out) (pilish-speak--enqueue-raw session out)))
+    (pilish-speak--enqueue-raw session text)))
 
 (defun pilish-speak--chat-buffer (proc)
   "Return the chat buffer owning PROC, or nil.  Cached on PROC.

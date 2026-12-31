@@ -55,6 +55,34 @@ byte-identical output):
 ;; (setq pilish-speak-playback-speed 1.35)
 #+end_src
 
+** Chunk size
+
+Sentences keep latency low but cut prosodic context; paragraph mode
+speaks each settled markdown block as one generation (a short delay
+before each block starts, in exchange for more natural delivery):
+
+#+begin_src elisp
+(setq pilish-speak-chunk-by 'paragraph)
+#+end_src
+
+** Read-aloud rewriting (optional)
+
+TTS engines read coding prose literally: ~9s~ becomes "nine s", ~->~
+vanishes, ~snake_case~ is spelled.  A rewriter normalizes text between
+the router and the TTS queue:
+
+#+begin_src elisp
+(setq pilish-speak-normalize-function #'pilish-speak-normalize-llm)
+(setq pilish-speak-normalize-model "qwen3_8-flash-next") ; default
+#+end_src
+
+The rewriter is a small chat-completions call per sentence (same
+server as the TTS endpoint).  Rewrites release strictly in sentence
+order, and on any failure — timeout included — the original text is
+spoken: rewriting can delay a sentence but never mangle or silence it.
+Any function matching ~(TEXT ON-DONE)~ can be used instead;
+~pilish-speak-normalize-function~ nil (the default) disables it.
+
 ~M-x pilish-speak-stop~ kills whatever is queued and playing.
 
 Note: Qwen3-TTS requires a ~voice~ speaker (baked into the checkpoint) and

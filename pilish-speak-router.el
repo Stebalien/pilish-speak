@@ -28,6 +28,16 @@ gets (KIND DESC)."
   (armed-at 0) (spoken-end 0) (announced-end 0)
   (finalized nil) (on-speak nil) (on-announce nil))
 
+(defcustom pilish-speak-chunk-by 'sentence
+  "Granularity of spoken entries.
+\\<sentence>\\: cut settled prose at sentence boundaries; speech starts
+while the paragraph is still streaming.
+\\<paragraph>\\: one entry per settled paragraph; nothing of a live
+paragraph speaks until it settles.  Fewer, longer TTS requests --
+try which reads more naturally for code-heavy replies."
+  :type '(choice (const sentence) (const paragraph))
+  :group 'pilish-speak)
+
 (defconst pilish-speak--min-sentence-chars 4
   "Sentences shorter than this are extended before speaking.
 Guards against cutting `Mr.' or `e.g.' from the next word;
@@ -175,10 +185,16 @@ in the walk (list -> list_item -> paragraph) and lists go silent.")
                   (pilish-speak-router-armed-at router)
                   start))
          (hi (if settled end (pilish-speak-router--hold-limit start end))))
-    (when (> hi lo)
+    (when (and (> hi lo)
+               ;; Paragraph mode: live blocks wait for settlement; a
+               ;; settled block is ONE entry, no sentence cutting.
+               (not (and (eq pilish-speak-chunk-by 'paragraph)
+                         (not settled))))
       (let* ((raw (buffer-substring-no-properties lo hi))
-             (parts (pilish-speak-router--split raw
-                                                pilish-speak--min-sentence-chars))
+             (parts (if (eq pilish-speak-chunk-by 'paragraph)
+                        (cons (list raw) nil)
+                      (pilish-speak-router--split
+                       raw pilish-speak--min-sentence-chars)))
              (sentences (car parts))
              (rest (cdr parts)))
         (when settled

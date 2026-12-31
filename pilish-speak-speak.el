@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'pilish-speak-normalize)
 
 (defvar pilish-speak-queue nil
   "Global FIFO of (entry . entry...) playback entries.
@@ -111,11 +112,12 @@ was dropped otherwise)."
       (setq pilish-speak--playing nil)
       (funcall pilish-speak-player-stop-function)
       (pilish-speak--pump)))
-  ;; A prefetch for a cleared entry would otherwise keep the serialized TTS
-  ;; backend generating audio nothing will ever play; orphaned requests pile
-  ;; up and starve the live queue for minutes.
+  ;; A prefetch for a cleared entry would otherwise keep generating
+  ;; audio nothing will ever play.
   (unless pilish-speak-queue
     (pilish-speak-player-discard))
+  ;; Queued LLM rewrites for cleared text must not surface later.
+  (pilish-speak-normalize-reset session)
   ;; A prefetch for a cleared entry would otherwise keep the serialized TTS
   ;; backend generating audio nothing will ever play; orphaned requests pile
   ;; up and starve the live queue for minutes.

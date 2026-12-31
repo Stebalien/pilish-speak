@@ -310,8 +310,11 @@ config):
 | pilish-speak-tts-seed | nil | fixed seed => steady prosody |
 | pilish-speak-tts-instructions | nil | style hint, variant-dependent |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
-| pilish-speak-flush-interval | 0.05 | router timer |
+| pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
 | pilish-speak-min-sentence-chars | 4 | chunk guard |
+| pilish-speak-normalize-function | nil | read-aloud rewriter, e.g. `pilish-speak-normalize-llm' |
+| pilish-speak-normalize-model | "qwen3_8-flash-next" | rewriter chat model |
+| pilish-speak-normalize-timeout | 15 | seconds; original is spoken on timeout |
 
 * 9. Privacy, safety, trust
 
