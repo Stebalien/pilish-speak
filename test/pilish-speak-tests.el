@@ -433,10 +433,9 @@ Raw PCM into mpv is a trap: mpv >= 0.40 removed rawaudio options."
     (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
       (should (string-search "\"response_format\":\"wav\"" body))
       (should (string-search "\"stream_format\":\"audio\"" body))))
-  (let ((pilish-speak-stream-audio nil)
-        (pilish-speak-response-format "opus"))
+  (let ((pilish-speak-stream-audio nil))
     (let ((body (car (last (pilish-speak-player--curl-command "Hi.")))))
-      (should (string-search "\"response_format\":\"opus\"" body))
+      (should (string-search "\"response_format\":\"wav\"" body))
       (should-not (string-search "stream_format" body)))))
 
 (ert-deftest pilish-speak-session-tag-survives-name-reuse ()

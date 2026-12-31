@@ -54,12 +54,6 @@ weights.  Example: \"Speak in a calm, steady, conversational tone.\""
 Cold llama-swap swaps can push first-audio latency well past 30s."
   :type 'number :group 'pilish-speak-player)
 
-(defcustom pilish-speak-response-format "wav"
-  "Response audio format requested from the endpoint.
-Only used when `pilish-speak-stream-audio' is nil; streaming always
-requests raw PCM."
-  :type 'string :group 'pilish-speak-player)
-
 (defcustom pilish-speak-stream-audio t
   "Feed mpv while the endpoint generates, instead of fetch-then-play.
 With t the endpoint streams WAV (`stream_format' audio) and mpv
@@ -203,8 +197,7 @@ from its buffer, an in-flight one is adopted and piped live."
           `((model . ,(or pilish-speak-tts-model "tts-1"))
             (input . ,text)
             (voice . ,(or pilish-speak-voice "default"))
-            (response_format .
-             ,(or pilish-speak-response-format "wav"))
+            (response_format . "wav")
             ,@(when pilish-speak-stream-audio
                 '((stream_format . "audio"))))
           (when pilish-speak-tts-seed
