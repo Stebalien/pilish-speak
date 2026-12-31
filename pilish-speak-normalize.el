@@ -57,8 +57,12 @@ gigabytes, e.g. -> for example), render symbols as words (-> becomes
 \"to\", || becomes \"or\"), split camelCase and snake_case identifiers
 into words, say fused or abbreviated technical terms the way a
 human would (stderr -> standard error, stdout -> standard output,
-tmp -> temp), and replace em-dashes with a comma or period,
-whichever suits the sentence (the voice does not pause on a dash).
+tmp -> temp), replace em-dashes with a comma or period,
+whichever suits the sentence (the voice does not pause on a dash),
+and when a word's pronunciation is ambiguous, prefer a synonym the
+voice cannot misread (live server -> running server, read past
+tense -> said, lead the metal -> nothing if unsure).  When in doubt
+about a substitution's meaning, keep the original word.
 Drop markdown syntax.  Keep the author's wording and
 sentence order; only minimally rework a phrase no human would say
 aloud.  You may drop purely mechanical details that carry nothing
