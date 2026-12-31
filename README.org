@@ -59,40 +59,55 @@ byte-identical output):
 
 ** Chunk size
 
-Sentences keep latency low but cut prosodic context; paragraph mode
-speaks each settled markdown block as one generation (a short delay
-before each block starts, in exchange for more natural delivery):
+Router mode only: sentences keep latency low but cut prosodic
+context; paragraph mode speaks each settled markdown block as one
+generation (a short delay before each block starts, in exchange for
+more natural delivery).  Rewriting mode always chunks at paragraphs.
 
 #+begin_src elisp
 (setq pilish-speak-chunk-by 'paragraph)
 ;; Neural TTS degrades on very long generations (repetition loops,
 ;; unstable prosody).  Paragraphs over this many characters are cut at
-;; sentence boundaries and repacked; 0-ish values approach sentence
-;; mode through the same code:
+;; sentence boundaries -- in router mode repacked, in rewriting mode
+;; released as they form:
 (setq pilish-speak-paragraph-max-chars 700)
 #+end_src
 
-** Read-aloud rewriting (optional)
+** Rewriting mode (recommended)
 
-TTS engines read coding prose literally: ~9s~ becomes "nine s", ~->~
-vanishes, ~snake_case~ is spelled.  A rewriter normalizes text between
-the router and the TTS queue:
+With a rewriter configured, the whole reply goes to a chat model first
+(same server as the TTS endpoint) and comes back as text meant to be
+said.  This is a different voice, not a cleaner reading:
 
 #+begin_src elisp
 (setq pilish-speak-normalize-function #'pilish-speak-normalize-llm)
 (setq pilish-speak-normalize-model "qwen3_8-flash-next") ; default
 #+end_src
 
-The rewriter is a small chat-completions call per sentence (same
-server as the TTS endpoint).  It speaks in the first person ("I'm
-using mpv", not "using mpv") and treats technical content loosely —
-incidental paths, commands, and code fragments become what they are
-("the player file", "a git command") or vanish — while non-technical
-prose keeps its wording and order.  Rewrites release strictly in
-sentence order, and on any failure — timeout included — the original text is
-spoken: rewriting can delay a sentence but never mangle or silence it.
-Any function matching ~(TEXT ON-DONE)~ can be used instead;
-~pilish-speak-normalize-function~ nil (the default) disables it.
+- Code, commands, file paths, and tables are *named, not read*: "the
+  player file", "a git command", "I've laid the options out in a
+  table" -- with full-reply context, references land on the right
+  thing, and the voice stops being a screen reader.
+- First-person where the author acts ("my hand-eval missed a paren"),
+  impersonal where it should be.
+- The rewrite *streams*: audio starts a few seconds after the reply
+  lands, not when the rewrite finishes.  Rewritten prose is spoken in
+  paragraph chunks -- a bullet list is one generation, so the voice
+  does not restart at every bullet.
+
+The rewrite is a transformation, not a summary: order and substance
+survive; incidental detail may not.  That is the point -- a spoken
+reply should tell you what is going on, not read your screen.
+
+If the rewrite fails outright, the original text is spoken instead
+(with fenced code replaced by a spoken reference): rewriting can delay
+or degrade speech, never silence it.  Any function matching
+~(TEXT ON-CHUNK ON-DONE &optional SESSION)~ can be used instead.
+Setting ~pilish-speak-normalize-function~ to nil (the default) selects
+the live sentence router instead: speech begins mid-reply as sentences
+settle, but markdown is spoken as written and the voice re-starts per
+sentence.  Pick one; the router is not used for speech when a rewriter
+is set.
 
 ~M-x pilish-speak-stop~ kills whatever is queued and playing.
 

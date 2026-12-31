@@ -25,6 +25,7 @@
 (require 'cl-lib)
 (require 'pilish-speak-router)
 (require 'pilish-speak-speak)
+(require 'pilish-speak-normalize)
 (require 'pilish-speak-player)
 
 (declare-function pilish-speak-player-available-p "pilish-speak-player")
@@ -98,12 +99,9 @@ speech when a second pilish session closed)."
           (or (gethash index hash)
               (let ((r (pilish-speak-router-create
                         (lambda (s)
-                          (pilish-speak--normalized-enqueue session s))
+                          (pilish-speak--enqueue-raw session s))
                         (lambda (_kind desc)
-                          ;; RAW: order with respect to the rewriter
-                          ;; without rewriting an announcement.
-                          (pilish-speak--normalized-enqueue
-                           session desc t)))))
+                          (pilish-speak--enqueue session desc)))))
                 (puthash index r hash)
                 (push r pilish-speak--active-routers)
                 r)))
@@ -141,19 +139,44 @@ speech when a second pilish session closed)."
 
 ;;;; Per-chat enablement (pilish-speak-mode is buffer-local).
 
-(defun pilish-speak--normalized-enqueue (session text &optional raw)
-  "Queue TEXT for speech, through the optional read-aloud rewriter.
-With `pilish-speak-normalize-function' nil this is a direct enqueue;
-otherwise the FIFO gate in that module preserves sentence order.
-RAW text (announcements) waits its turn in the gate but is never
-rewritten -- bypassing it used to play an announcement before the
-paragraph that introduced the block."
-  (let ((enqueue (if raw
-                     (lambda (out) (pilish-speak--enqueue session out))
-                   (lambda (out) (pilish-speak--enqueue-raw session out)))))
-    (if pilish-speak-normalize-function
-        (pilish-speak-normalize-request session text enqueue raw)
-      (funcall enqueue text))))
+(defun pilish-speak--reference-code (text)
+  "Replace fenced code with a spoken reference (fallback path only).
+When rewriting fails there is no router to mute code, and reading
+it aloud is the worst thing the voice can do; a sentence naming it
+keeps the thread without the spellread."
+  (let ((out nil) (in-code nil))
+    (dolist (line (split-string text "\n"))
+      (cond
+       ((string-match-p "^[ \t]*\\(?:```\\|~~~\\)" line)
+        (unless in-code (push "Code is below." out))
+        (setq in-code (not in-code)))
+       ((not in-code) (push line out))))
+    (mapconcat #'identity (nreverse out) "\n")))
+
+(defun pilish-speak--rewrite-speak (session text)
+  "Speak the whole reply TEXT through the rewriter, streamed.
+Rewritten prose is cleaned and enqueued in paragraph chunks as it
+arrives (DESIGN.org 6.4).  If nothing streamed, the original is
+spoken instead: rewriting may delay or degrade speech, never
+remove it."
+  (let ((chunker nil) (done nil))
+    (cl-flet ((emit (para) (pilish-speak--enqueue-raw session para)))
+      (setq chunker (pilish-speak-chunker #'emit
+                                          pilish-speak-paragraph-max-chars))
+      (funcall pilish-speak-normalize-function
+               text
+               (nth 0 chunker)
+               (lambda (ok)
+                 (unless done
+                   (setq done t)
+                   (if ok
+                       (funcall (nth 1 chunker))
+                     (let ((fallback (pilish-speak-chunker
+                                      #'emit
+                                      pilish-speak-paragraph-max-chars)))
+                       (funcall (nth 0 fallback)
+                                (pilish-speak--reference-code text))
+                       (funcall (nth 1 fallback))))))))))
 
 (defun pilish-speak--chat-buffer (proc)
   "Return the chat buffer owning PROC, or nil.  Cached on PROC.
@@ -211,7 +234,11 @@ overrides it."
                  (pilish-speak--chat-enabled-p proc))
         (pcase (plist-get event :type)
           ("message_update"
-           (when-let* ((ame (plist-get event :assistantMessageEvent)))
+           ;; Rewriting mode owns the whole reply at message_end; a
+           ;; live router would speak sentences the rewriter then
+           ;; speaks again.
+           (when-let* ((ame (and (null pilish-speak-normalize-function)
+                                 (plist-get event :assistantMessageEvent))))
              (let ((index (plist-get ame :contentIndex)))
                (pcase (plist-get ame :type)
                  ("text_start" (pilish-speak--router proc index t))
@@ -239,7 +266,7 @@ overrides it."
   nil)
 
 (defun pilish-speak--message-end (proc event)
-  "Reconcile/clear PROC routers at EVENT (message_end)."
+  "Speak the finished reply (or clear on a send) at message_end."
   (let* ((message (plist-get event :message))
          (role (plist-get message :role))
          (session (pilish-speak--session proc)))
@@ -247,14 +274,25 @@ overrides it."
         ;; A send happened: this session's stale speech is dead.
         (pilish-speak-clear session)
       (let* ((content (append (plist-get message :content) nil))
-             (index 0))
+             (parts nil))
         (dolist (block content)
           (when (equal (plist-get block :type) "text")
-            (when-let* ((r (pilish-speak--router proc index nil)))
-              (pilish-speak-router-finalize r (plist-get block :text))
-              (pilish-speak-router-flush r)
-              (pilish-speak--kill-router proc index)))
-          (setq index (1+ index)))))))
+            (push (or (plist-get block :text) "") parts)))
+        (if pilish-speak-normalize-function
+            ;; Rewriting mode: one streamed rewrite of the whole
+            ;; reply, chunked for TTS (DESIGN.org 6.4).
+            (let ((text (string-join (nreverse parts) "\n\n")))
+              (when (> (length (string-trim text)) 0)
+                (pilish-speak--rewrite-speak session text)))
+          ;; Router mode: reconcile every block and drain.
+          (let ((index 0))
+            (dolist (block content)
+              (when (equal (plist-get block :type) "text")
+                (when-let* ((r (pilish-speak--router proc index nil)))
+                  (pilish-speak-router-finalize r (plist-get block :text))
+                  (pilish-speak-router-flush r)
+                  (pilish-speak--kill-router proc index)))
+              (setq index (1+ index)))))))))
 
 ;;;; Lifecycle.
 

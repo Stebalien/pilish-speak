@@ -298,6 +298,34 @@ spoken in the assistant's voice.
   current turn (per-session flag, re-armed on next user prompt), warn once.
   Status codes are visible because fetch and playback are separate steps.
 
+** 6.4 Whole-reply rewriting mode  [done] (rev#15)
+
+With ~pilish-speak-normalize-function~ set, the router does not speak
+at all: ~message_end~ hands the complete reply to one chat call, whose
+streamed output is chunked and queued.
+
+- Why whole-reply: the model sees everything, so first-person voice,
+  code/table references, and heteronym context all land correctly --
+  the per-sentence gate could not know whether "fixed the router" was
+  the author's act, and announcements raced prose it could not see.
+- Why streamed: latency.  First audio lands a few seconds after the
+  reply finishes, not after the whole rewrite (SSE deltas -> chunker
+  -> queue).  TTS pipelines behind the rewrite; no gaps.
+- Chunker: paragraphs (blank-line runs; a bullet list is ONE TTS
+  generation, because voice drift between generations is audible);
+  a paragraph past ~paragraph-max-chars~ releases at its last
+  sentence boundary as it forms.  Output is plain prose, so the
+  splitter is regex-simple -- markdown handling is the model's job.
+- Failure: ON-DONE nil (nothing streamed: HTTP error, timeout, empty)
+  -> the ORIGINAL is spoken through the same chunker with fenced code
+  replaced by "Code is below.".  Rewriting may delay or degrade
+  speech, never remove it, and never spellread code.
+- Clearing: rewrite processes are session-tagged; reset kills them
+  and suppresses callbacks, so cleared speech cannot resurface.
+- Router mode (function nil) remains: live speech during streaming,
+  structural announcements, no LLM in the loop.  The two modes are
+  exclusive by design -- a live router would double-speak a rewrite.
+
 * 7. Mode & lifecycle  [done, revised]
 
 - ~pilish-speak-mode~ globalized minor mode; modeline lighter " 🔊".
@@ -333,9 +361,9 @@ config):
 | pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
 | pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
 (internal: sentence cuts shorter than 4 chars are extended; not a knob)
-| pilish-speak-normalize-function | nil | read-aloud rewriter, e.g. `pilish-speak-normalize-llm' |
+| pilish-speak-normalize-function | nil | whole-reply rewriter (mode switch, DESIGN.org 6.4), e.g. `pilish-speak-normalize-ll' |
 | pilish-speak-normalize-model | "qwen3_8-flash-next" | rewriter chat model |
-| pilish-speak-normalize-timeout | 20 | seconds; original is spoken on timeout |
+| pilish-speak-normalize-timeout | 120 | seconds; original is spoken on timeout |
 
 * 9. Privacy, safety, trust
 

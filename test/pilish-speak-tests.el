@@ -664,91 +664,123 @@ the first and last words of a reply from being clipped."
       (dolist (p pieces)
         (should (<= (length p) 120))))))
 
-;; ---- normalize (read-aloud rewriting)
+;; ---- paragraph chunker (streamed rewrite output)
 
-(ert-deftest pilish-speak-normalize-raw-waits-its-turn ()
-  "A RAW request (announcement) releases at its gate position, not
-before an in-flight rewrite: bypassing the gate played a code
-announcement before the paragraph introducing the block."
-  (let ((pilish-speak-normalize--queue nil)
-        (pilish-speak-normalize--active nil)
-        (pending nil)
-        (released nil))
+(ert-deftest pilish-speak-chunker-paragraphs-and-bullets ()
+  "Paragraphs flush at their blank line; a bullet run is ONE chunk
+(the TTS voice drifts between generations; seams are audible)."
+  (let* ((chunks nil)
+         (c (pilish-speak-chunker (lambda (x) (push x chunks)) 700)))
+    (funcall (nth 0 c) "Intro ")
+    (should (null chunks)) ; nothing until a paragraph ends
+    (funcall (nth 0 c) "line.\n\n- one\n- two\n")
+    (should (equal chunks '("Intro line.")))
+    (funcall (nth 0 c) "\nTail.") ; blank line ends the bullet run
+    (should (equal chunks '("- one\n- two" "Intro line.")))
+    (funcall (nth 1 c))            ; FINISH flushes the remainder
+    (should (equal chunks '("Tail." "- one\n- two" "Intro line.")))))
+
+(ert-deftest pilish-speak-chunker-cuts-oversized-at-sentences ()
+  "A paragraph past LIMIT releases at sentence boundaries as it
+forms (neural TTS degrades on very long generations); the pieces
+concatenate to the original."
+  (let* ((chunks nil)
+         (sentence "Short sentence. ")
+         (text "")
+         (c (pilish-speak-chunker (lambda (x) (push x chunks)) 50)))
+    (dotimes (_ 8)
+      (setq text (concat text sentence))
+      (funcall (nth 0 c) sentence))
+    (funcall (nth 1 c))
+    (should (> (length chunks) 1))
+    (dolist (chunk chunks)
+      (should (< (length chunk) 60)))
+    (should (equal (string-trim (mapconcat #'identity (reverse chunks) " "))
+                   (string-trim text)))))
+
+(ert-deftest pilish-speak-chunker-tolerates-arbitrary-splits ()
+  "FEED accepts any split of the stream, even mid-word."
+  (let* ((chunks nil)
+         (c (pilish-speak-chunker (lambda (x) (push x chunks)) 700)))
+    (mapc (nth 0 c) (list "He" "llo wor" "ld.\n\nNe" "xt."))
+    (funcall (nth 1 c))
+    (should (equal chunks '("Next." "Hello world.")))))
+
+;; ---- SSE parsing
+
+(ert-deftest pilish-speak-normalize-sse-extracts-deltas ()
+  "Content deltas only: role deltas, nulls, [DONE], and garbage
+are ignored -- a rewrite must survive server noise."
+  (let* ((got nil)
+          (on (lambda (c) (push c got))))
+    (pilish-speak-normalize--sse-line
+     "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}" on)
+    (pilish-speak-normalize--sse-line
+     "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}" on)
+    (pilish-speak-normalize--sse-line
+     "data: {\"choices\":[{\"delta\":{\"content\":null}}]}" on)
+    (pilish-speak-normalize--sse-line "data: [DONE]" on)
+    (pilish-speak-normalize--sse-line "event: foo" on)
+    (pilish-speak-normalize--sse-line "garbage" on)
+    (should (equal got '("Hello")))))
+
+;; ---- whole-reply rewriting mode
+
+(ert-deftest pilish-speak-rewrite-mode-streams-whole-reply ()
+  "With a rewriter configured, the router stays silent during
+streaming and the finished reply is spoken in rewrite chunks."
+  (let ((pilish-speak-normalize-function
+         (lambda (text on-chunk on-done &optional _session)
+           (should (string-search "```" text))
+           (funcall on-chunk "I wrote some code ")
+           (funcall on-chunk "for you.\n\nSecond paragraph.")
+           (funcall on-done t)))
+        (proc (pilish-speak-tests--proc "ps-rw")))
     (unwind-protect
-        (progn
-          (setq pilish-speak-normalize-function
-                (lambda (text on-done)
-                  (push (cons text on-done) pending)))
-          (pilish-speak-normalize-request 's "prose"
-                                          (lambda (o) (push o released)))
-          (should (= (length pending) 1))
-          ;; Announcement arrives while the rewrite is in flight.
-          (pilish-speak-normalize-request
-           's "A table." (lambda (o) (push o released)) t)
-          (should (= (length pending) 1)) ; raw must NOT overtake
-          ;; The rewrite finishes; raw follows it, in request order.
-          (let ((cb (cdr (pop pending))))
-            (funcall cb "rewritten prose"))
-          (should (equal released '("A table." "rewritten prose")))
-          (should-not pilish-speak-normalize--queue))
-      (setq pilish-speak-normalize-function nil))))
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--partial proc "Live sentence.\n")
+          (should-not pilish-speak-queue)
+          (pilish-speak-tests--message-end
+           proc "Live sentence.\n\n```rust\nfn secret() {}\n```")
+          (let ((heard (pilish-speak-tests--heard)))
+            (should (string-search "I wrote some code for you." heard))
+            (should (string-search "Second paragraph." heard))
+            (should-not (string-search "secret" heard))))
+      (delete-process proc))))
 
-(ert-deftest pilish-speak-normalize-passthrough ()
-  "With no rewriter configured, release is immediate and unchanged."
-  (let ((pilish-speak-normalize-function nil)
-        (pilish-speak-normalize--queue nil)
-        (pilish-speak-normalize--active nil)
-        (out nil))
-    (pilish-speak-normalize-request 's "raw text" (lambda (x) (push x out)))
-    (should (equal out '("raw text")))))
-
-(ert-deftest pilish-speak-normalize-serializes-and-preserves-order ()
-  "One rewrite at a time; releases arrive in request order."
-  (let ((pilish-speak-normalize--queue nil)
-        (pilish-speak-normalize--active nil)
-        (seen '())
-        (callbacks '()))
-    (setq pilish-speak-normalize-function
-          (lambda (text on-done)
-            (push (cons text on-done) callbacks)))
+(ert-deftest pilish-speak-rewrite-failure-speaks-original-not-code ()
+  "ON-DONE nil means nothing streamed: speak the original with
+fenced code replaced by a reference.  Rewriting may delay or
+degrade speech, never remove it -- and never spellread code."
+  (let ((pilish-speak-normalize-function
+         (lambda (_text _on-chunk on-done &optional _session)
+           (funcall on-done nil)))
+        (proc (pilish-speak-tests--proc "ps-rwfail")))
     (unwind-protect
-        (progn
-          (pilish-speak-normalize-request 's "one"
-            (lambda (x) (push x seen)))
-          (should (= (length callbacks) 1))
-          (pilish-speak-normalize-request 's "two"
-            (lambda (x) (push x seen)))
-          ;; The second waits for the first to release.
-          (should (= (length callbacks) 1))
-          (funcall (cdr (nth 0 callbacks)) "ONE!")
-          (pilish-speak-normalize--pump)
-          (funcall (cdr (nth 0 callbacks)) "TWO!")
-          (should (equal seen '("TWO!" "ONE!"))))
-      (setq pilish-speak-normalize-function nil)))
-  (setq pilish-speak-normalize-function nil))
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--message-end
+           proc "Lead.\n\n```rust\nfn secret() {}\n```\n\nTail.")
+          (let ((heard (pilish-speak-tests--heard)))
+            (should (string-search "Lead." heard))
+            (should (string-search "Code is below." heard))
+            (should (string-search "Tail." heard))
+            (should-not (string-search "secret" heard))))
+      (delete-process proc))))
 
-(ert-deftest pilish-speak-normalize-reset-drops-stale-release ()
-  "A cleared session never hears from an in-flight or queued rewrite."
-  (let ((pilish-speak-normalize--queue nil)
-        (pilish-speak-normalize--active nil)
-        (seen '())
-        (callbacks '()))
-    (setq pilish-speak-normalize-function
-          (lambda (text on-done)
-            (push (cons text on-done) callbacks)))
+(ert-deftest pilish-speak-rewrite-empty-success-is-silent ()
+  "A successful rewrite that produced nothing speaks nothing (an
+empty reply is a legitimate empty rewrite)."
+  (let ((pilish-speak-normalize-function
+         (lambda (_text _on-chunk on-done &optional _session)
+           (funcall on-done t)))
+        (proc (pilish-speak-tests--proc "ps-rwempty")))
     (unwind-protect
-        (progn
-          (pilish-speak-normalize-request 'mine "one"
-            (lambda (x) (push x seen)))
-          (pilish-speak-normalize-request 'mine "two"
-            (lambda (x) (push x seen)))
-          (pilish-speak-normalize-reset 'mine)
-          ;; The in-flight release arrives after the clear: dropped.
-          (funcall (cdr (nth 0 callbacks)) "LATE")
-          (should (equal seen '()))
-          (should-not pilish-speak-normalize--queue))
-      (setq pilish-speak-normalize-function nil)))
-  (setq pilish-speak-normalize-function nil))
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak-tests--message-end proc "ok")
+          ;; mapconcat returns "" for silence -- a truthy string.
+          (should (string= "" (pilish-speak-tests--heard)))
+          (should-not pilish-speak-queue))
+      (delete-process proc))))
 
 (provide 'pilish-speak-tests)
 ;;; pilish-speak-tests.el ends here
