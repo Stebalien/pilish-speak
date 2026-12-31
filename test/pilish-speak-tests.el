@@ -582,6 +582,40 @@ would hang the pump.  BUF is released, never orphaned."
           (setq pilish-speak-player--idle-timer nil))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+(ert-deftest pilish-speak-stream-blocks-dbus ()
+  "The player process must never reach the session bus: an injected
+MPRIS module that --no-config cannot veto would otherwise register
+the TTS stream as a media source."
+  (skip-unless (executable-find "sh"))
+  (let ((envfile (make-temp-file "ps-dbus"))
+        (pilish-speak-player--stream nil)
+        (pilish-speak-player--fetch nil))
+    (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
+               (lambda ()
+                 (list (executable-find "sh") "-c"
+                       (format "printf %%s \"$DBUS_SESSION_BUS_ADDRESS\" > %s"
+                               envfile)))))
+      (unwind-protect
+          (progn
+            (pilish-speak-player--ensure-stream)
+            (let ((deadline (+ (float-time) 5))
+                  (seen nil))
+              (while (and (not seen) (< (float-time) deadline))
+                ;; make-temp-file pre-creates the file; only nonempty
+                ;; content means printf has run.
+                (when (file-exists-p envfile)
+                  (with-temp-buffer
+                    (insert-file-contents envfile)
+                    (when (> (buffer-size) 0)
+                      (setq seen (buffer-string)))))
+                (unless seen (accept-process-output nil 0.02)))
+              (should (equal "/dev/null" seen))))
+        (pilish-speak-player-stop)
+        (when pilish-speak-player--idle-timer
+          (cancel-timer pilish-speak-player--idle-timer)
+          (setq pilish-speak-player--idle-timer nil))
+        (delete-file envfile)))))
+
 (ert-deftest pilish-speak-stream-pads-and-reuses-process ()
   "One stream serves both entries: header once, lead/gap silence in
 the exact sizes, no second player process.  The pads are what stop

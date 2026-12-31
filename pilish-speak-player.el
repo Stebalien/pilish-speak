@@ -57,10 +57,10 @@ fixed value makes prosody consistent across sentences."
 
 (defcustom pilish-speak-player-program "mpv"
   "Player program invoked by the default backend.
-Distro wrappers may inject scripts (Nixpkgs adds mpris and modernz
-via argv, which \\=`--no-config\\=' cannot veto).  Point this at a
-script-free build -- e.g. Nix's \\=`mpv-unwrapped' -- to keep the
-player off D-Bus.  Requires mpv 0.42+ for \\=`--no-media-controls'."
+Any mpv works: the stream process gets a poisoned
+`DBUS_SESSION_BUS_ADDRESS', so neither mpv's built-in media-controls
+nor a wrapper-injected MPRIS module (Nixpkgs adds one via argv, which
+\\=`--no-config\\=' cannot veto) can reach the session bus."
   :type 'string
   :group 'pilish-speak-player)
 
@@ -245,7 +245,17 @@ once, then concatenated PCM."
              (not (process-live-p pilish-speak-player--stream)))
     (pilish-speak-player--forget-stream))
   (or pilish-speak-player--stream
-      (let ((errbuf (generate-new-buffer " *pilish-speak-mpv-stderr*")))
+      (let ((errbuf (generate-new-buffer " *pilish-speak-mpv-stderr*"))
+            ;; Poison the session bus for the player: a TTS stream must
+            ;; not grab global media keys or show up in the desktop's
+            ;; "Now Playing".  This stops distro-injected MPRIS modules
+            ;; (e.g. Nixpkgs mpris.so, added via wrapper argv that
+            ;; --no-config cannot veto) from ever reaching the bus.
+            ;; /dev/null is a deliberately invalid bus address; the D-Bus
+            ;; open fails fast and the media module disables itself.
+            (process-environment
+             (cons "DBUS_SESSION_BUS_ADDRESS=/dev/null"
+                   process-environment)))
         (prog1
             (setq pilish-speak-player--stream
                   (make-process
@@ -382,10 +392,7 @@ No --really-quiet: it suppresses the very messages that explain
 early exits; diagnostics go to the stderr buffer instead."
   (append
    (list pilish-speak-player-program
-         "--no-config" "--no-terminal"
-         ;; 0.42's built-in media-controls registers on D-Bus per
-         ;; process; the TTS player must not brand the session bus.
-         "--no-media-controls")
+         "--no-config" "--no-terminal")
    (when pilish-speak-playback-speed
      (list (format "--speed=%g" pilish-speak-playback-speed)))
    (list "-")))
