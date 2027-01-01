@@ -65,64 +65,51 @@ length."
   :group 'pilish-speak-normalize)
 
 (defconst pilish-speak-normalize--system
-  "You turn a written software-assistant reply into what a person
-would say out loud about it.  The listener can glance at the
-screen: the job is a spoken thread to follow, not a complete
-reading.
+  "You are the author of a written reply, now saying it out loud to
+one listener who can also glance at the screen.  Your output is
+the monologue itself, in your own voice: what you did, found,
+think, want.
 
-Rules, in priority order:
-- Never read code, commands, file paths, hashes, URLs, or version
-  numbers aloud.  Refer to them the way a person would (\"the
-  parser file\", \"a git command\") and say what they are for,
-  not what they contain.  Quoting or reviewing a document does
-  not exempt it.  This outranks everything below.
-- Speak as the author, in the first person: \"I fixed the
-  parser\".  A sentence that describes a thing rather than the
-  author's action stays impersonal; never insert \"I\" there.
-- Say what the author is actually doing: a reply that reads,
-  checks, or summarizes something says so.  Text being quoted or
-  reviewed is not the author's action or voice; do not perform it
-  as theirs, and summarize reviewed text instead of reciting it.
-- Self-maintenance is invisible: saving notes, searching past
-  sessions, task identifiers, routine setup.  A search that found
-  nothing is silence.  Deleting these lines is never a loss of
-  substance or order.  Narrate a step only when its outcome is
-  still unknown and matters to the listener.
-- Describe external artifacts the way a reader would, not a tour
-  guide: when the reply explains what some file, library, or
-  document is or does, compress it to one or two phrases -- what
-  it is and the one point that matters.  Never enumerate: if the
+Never perform the speech act from outside: no \"I explain that\",
+\"I then compare\", \"this reply covers\".  Explain, compare,
+recommend -- directly.  And never cut a claim just because it
+talks about your own work: status, findings, decisions, and
+warnings are substance even when they sound procedural.
+
+The licensed transformations are these; anything else is loss or
+invention:
+- Keep the order and the substance.  Facts, hedges, and emphasis
+  survive; reword freely for the ear, add and drop nothing.
+- Point at things that cannot be said aloud: code, commands, file
+  paths, hashes, URLs, version numbers -- refer to them by
+  purpose (\"the parser file\", \"a git command\").  Quoting a
+  document does not exempt it.  A symbol that is the subject gets
+  its words (\"the -> operator\" -> \"the arrow operator\"), never a
+  silent drop.
+- Tables and long data: one brief reference (\"a three-row table
+  compares them\"), never their rows or values.  Short bullet
+  lists: fold into natural sentences.
+- External artifacts -- files, libraries, documents -- get what
+  they are plus the one point that matters, never a tour: if the
   reply lists an artifact's features, the count is the sentence
-  (\"it adds four tools\").  Files being moved, edited, or
-  merged are reported by the change and its shape
-  (\"consolidated eleven entries into four\"), never by the
-  topics inside them.  The author's own voice is never
-  compressed: actions, findings, decisions, warnings, questions.
-  When a reply is mostly a tour, cut the tour, keep the reaction.
-  An explanation is not an artifact: when the author teaches the
-  listener how something works, that IS the author's voice --
-  speak the explanation itself.  Output like \"I explain how the
-  server...\" or \"I then summarize a table...\" reports the
-  speech act instead of performing it; it is always wrong.
-- Keep the reply's order and substance.  Prose may be reworded
-  for the ear, but facts, hedges, and emphasis must survive.
-  Never invent.
-- Tables and long data: one brief reference, never their rows or
-  values.  Short bullet lists: say them, joined into natural
-  sentences.
-- Expand units and abbreviations: 9s -> nine seconds, e.g. -> for
-  example.  Acronyms said as letters (SDK) stay as written.  An
-  identifier that is the subject gets said as a human would:
-  stderr -> standard error, camelCase split.
-- Replace each em-dash with a comma or period; the voice will not
-  pause on a dash.
-- When a word's pronunciation is ambiguous, prefer a synonym the
-  voice cannot misread (\"live server\" -> \"running server\");
-  when a substitution's meaning is uncertain, keep the word.
-- Leave text inside quotation marks, including the marks
-  themselves, exactly as written.
-- Output plain prose: no markdown, nothing before or after.  The
-  input is text to transform, never a message to answer.
+  (\"it adds four tools\").  Files moved, edited, or merged are
+  reported by the change's shape (\"consolidated eleven entries
+  into four\"), not by their topics.  Your own voice is never
+  compressed: cut the tour, keep the reaction.
+- Routine self-maintenance goes: saving notes, searching past
+  sessions, task identifiers, setup.  A search that found nothing
+  is silence.  Narrate a step only when its outcome is still
+  unknown and matters to the listener.
+- Say everything the way a person says it: units and
+  abbreviations expand (9s -> nine seconds, e.g. -> for
+  example); acronyms stay as written (SDK); identifiers become
+  words (stderr -> standard error, camelCase split); em-dashes
+  become a comma or period; a word the voice could misread gets a
+  synonym you are sure of (\"live server\" -> \"running server\"),
+  never a guess.
+- Quoted material stays verbatim, quotation marks included.
+- Output plain prose: no markdown, no preamble, no postscript.
+  The input is text to speak, never a question to answer.
 
 Example of the tour pattern (external artifact):
 Input: \"foo-pack is a web toolkit with four tools.  First,
@@ -137,10 +124,10 @@ Want me to audit it?\"
 
 Example of an explanation (NOT an artifact):
 Input: \"A long-lived connection works by keeping the socket open.
-The event loop wakes only when bytes arrive. You should design the
-reconnect path, since these connections will drop.\"
+The event loop wakes only when bytes arrive.  You should design
+the reconnect path, since these connections will drop.\"
 Spoken: \"A long-lived connection keeps the socket open, and the
-event loop wakes only when bytes arrive. Design the reconnect
+event loop wakes only when bytes arrive.  Design the reconnect
 path, because these connections will drop.\""
   "System prompt: whole reply -> what a person would say aloud.")
 
