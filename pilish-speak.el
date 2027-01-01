@@ -272,9 +272,11 @@ overrides it."
   (let* ((message (plist-get event :message))
          (role (plist-get message :role))
          (session (pilish-speak--session proc)))
-    (if (equal role "user")
-        ;; A send happened: this session's stale speech is dead.
-        (pilish-speak-clear session)
+    (cond
+     ((equal role "user")
+      ;; A send happened: this session's stale speech is dead.
+      (pilish-speak-clear session))
+     ((equal role "assistant")
       (let* ((content (append (plist-get message :content) nil))
              (parts nil))
         (dolist (block content)
@@ -294,7 +296,12 @@ overrides it."
                   (pilish-speak-router-finalize r (plist-get block :text))
                   (pilish-speak-router-flush r)
                   (pilish-speak--kill-router proc index)))
-              (setq index (1+ index)))))))))
+              (setq index (1+ index)))))))
+     ;; Any other role (toolResult, ...) is machine traffic, never
+     ;; narration: its text blocks are file contents and command
+     ;; output, and speaking them reads the world aloud as if the
+     ;; assistant had authored it.
+     (t nil))))
 
 ;;;; Lifecycle.
 

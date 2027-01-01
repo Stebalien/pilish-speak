@@ -840,5 +840,24 @@ empty reply is a legitimate empty rewrite)."
             (should-not pilish-speak-queue)))
       (delete-process proc))))
 
+(ert-deftest pilish-speak-tool-result-speaks-nothing ()
+  "Tool RESULT messages are machine traffic, never narration.
+
+Their text blocks are file contents and command output; speaking
+them reads the world aloud as if the assistant had authored it."
+  (let ((proc (pilish-speak-tests--proc "ps-toolres")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak--observer proc (list :type "message_end"
+                                             :message (list :role "toolResult"
+                                                            :content
+                                                            (vector
+                                                             (list :type "text"
+                                                                   :text "SECRET FILE CONTENTS")))))
+          (pilish-speak-tests--drain)
+          (should (string-empty-p (pilish-speak-tests--heard)))
+          (should-not pilish-speak-queue))
+      (delete-process proc))))
+
 (provide 'pilish-speak-tests)
 ;;; pilish-speak-tests.el ends here

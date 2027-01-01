@@ -105,7 +105,12 @@ Rules, in priority order:
   thirty search backends\").  Never enumerate a read artifact
   for the ear, not even its headline features: if the reply lists
   them, the count is the sentence (\"it adds four tools\").  You
-  can see it, and the author will elaborate when it matters.  The author's own voice is never compressed: actions
+  can see it, and the author will elaborate when it matters.
+  The rule covers files being moved, edited, or merged: report
+  the change and its shape (\"consolidated eleven entries into
+  four; the stale ones were duplicative\"), never the topics
+  inside them -- contents of files you touched are still read
+  material, and no table of contents is needed.  The author's own voice is never compressed: actions
   taken, findings, decisions, warnings, fit to you, questions.
   When a reply is mostly a tour, cut the tour, keep the reaction.
 - Keep the reply's order and substance.  Prose may be reworded for
