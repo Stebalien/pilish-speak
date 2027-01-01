@@ -253,6 +253,13 @@ spoken in the assistant's voice.
   playback if it is tagged to that session (a new turn in A must not silence
   B).
 - Per-sentence entries = per-sentence cancellation.
+- *Slot contract* (rev#14): the pump holds one entry until the backend's
+  DONE fires.  Because prefetch runs independently of the slot, a DONE
+  that never fires is silent-forever: requests keep completing while
+  nothing plays.  So the pump runs the backend under ~condition-case~
+  and arms a watchdog (~pilish-speak-slot-timeout~, 90s) at slot
+  acquisition; expiry frees the slot, stops the player (a wedged fetch
+  would interleave bytes on the shared stream), and re-pumps.
 
 ** 6.2 Player backend  [done, revised] (rev#13: one continuous stream)
 
