@@ -270,7 +270,7 @@ spoken in the assistant's voice.
   --force-seekable=yes --start=6.0 -)~ per burst.  The stream carries a
   self-written 44-byte WAV header (24 kHz mono 16-bit, sizes 0xFFFFFFFF),
   then a 6s SILENCE START PAD, then entries appended with silence pads:
-  lead 400ms, inter-entry gap 300ms, trailing 500ms appended only on
+  lead 1s, inter-entry gap 300ms, trailing 500ms appended only on
   graceful close (~stop~ or the playhead timer).
 - The start pad exists because libavformat detection BLOCKS reading its
   ~analyzeduration~ window (5s of audio) from the front of the stream:

@@ -84,10 +84,13 @@ narration."
   "MS milliseconds of silence as raw s16le mono bytes."
   (make-string (/ (* pilish-speak-player--sample-rate 2 ms) 1000) 0))
 
-;; Device resume clips roughly the first 100ms of a cold stream, and
-;; mpv exiting drops whatever the device had not yet played; the pads
-;; absorb both.  The gap is prosody, not protection.
-(defconst pilish-speak-player--lead-silence-ms 400
+;; The start seek parks the playhead exactly at the first entry's
+;; boundary, so this pad is the device spin-up's entire allowance:
+;; 400ms still clipped the first word on a cold mpv.  Mid-stream it
+;; doubles as headroom behind a fetch stall.  mpv exiting drops
+;; whatever the device had not yet played; the trailing pad absorbs
+;; that.  The gap is prosody, not protection.
+(defconst pilish-speak-player--lead-silence-ms 1000
   "Silence before the stream's first entry.")
 (defconst pilish-speak-player--gap-silence-ms 300
   "Silence between consecutive entries on one stream.")
