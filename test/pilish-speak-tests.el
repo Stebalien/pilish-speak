@@ -65,8 +65,6 @@
                   (pilish-speak--playing nil)
          (pilish-speak-queue nil)
          (pilish-speak--next-id 0)
-         (pilish-speak--slot-timer nil)
-         (pilish-speak-slot-timeout 0) ; tests drive expiry by hand
          (pilish-speak-tests--heard nil))
      ,@body))
 
@@ -420,14 +418,12 @@ also drops that session's queued speech."
 (ert-deftest pilish-speak-pump-recovers-from-backend-error ()
   "A backend signalling synchronously must free the slot at once;
 one bad entry must not silence the queue behind it."
-  (let ((pilish-speak-slot-timeout 0)
-        (pilish-speak-player-start-function #'ignore)
+  (let ((pilish-speak-player-start-function #'ignore)
         (pilish-speak-player-stop-function #'ignore)
         (pilish-speak-player-prepare-function #'ignore)
         (pilish-speak--playing nil)
         (pilish-speak-queue nil)
         (pilish-speak--next-id 0)
-        (pilish-speak--slot-timer nil)
         (started nil))
     (cl-letf (((symbol-function 'lwarn) #'ignore))
       (setq pilish-speak-player-start-function
@@ -443,35 +439,22 @@ one bad entry must not silence the queue behind it."
       (should-not pilish-speak--playing)
       (should-not pilish-speak-queue))))
 
-(ert-deftest pilish-speak-slot-watchdog-recovers-stuck-slot ()
-  "A DONE callback that never fires wedges the pump; slot expiry
-must free it, stop the player (a wedged fetch would interleave
-bytes with the next entry), and resume pumping."
-  (let ((pilish-speak-player-start-function
-         (lambda (_text _done) nil)) ; never completes
-        (pilish-speak-tests--stopped 0)
-        (pilish-speak-player-stop-function
-         (lambda () (setq pilish-speak-tests--stopped
-                          (1+ pilish-speak-tests--stopped))))
-        (pilish-speak-player-prepare-function #'ignore)
-        (pilish-speak-slot-timeout 0) ; fire expiry by hand
-        (pilish-speak--playing nil)
-        (pilish-speak-queue nil)
-        (pilish-speak--next-id 0)
-        (pilish-speak--slot-timer nil))
-    (cl-letf (((symbol-function 'lwarn) #'ignore))
-      (pilish-speak--enqueue nil "stuck")
-      (pilish-speak--enqueue nil "next")
-      (should (equal "stuck" (plist-get pilish-speak--playing :text)))
-      (should (= 1 (length pilish-speak-queue)))
-      (let ((stuck pilish-speak--playing))
-        (pilish-speak--slot-expire stuck)
-        (should (= 1 pilish-speak-tests--stopped))
-        (should (equal "next" (plist-get pilish-speak--playing :text)))
-        ;; Expiring an already-released slot must be inert: the wedged
-        ;; entry's late DONE may arrive any time.
-        (pilish-speak--slot-expire stuck)
-        (should (= 1 pilish-speak-tests--stopped))))))
+(ert-deftest pilish-speak-sentence-cut-survives-unbreakable-prose ()
+  "Regression: identifier-dense prose has no sentence boundary or
+blank within the limit, and the fallback ran string-search with a
+negative FROM -- which counts from the string's end and signaled
+once the paragraph was shorter, killing the process filter and
+duplicating speech from the sentinel's reprocessed buffer."
+  ;; Shorter than the limit, no blanks, no sentence endings.
+  (should (zerop (pilish-speak-chunker--sentence-cut
+                  "pilish-speak-player--startup-lag-ms" 700)))
+  ;; At least limit long, no blank anywhere: hard cut at the limit.
+  (let ((s (make-string 800 ?x)))
+    (should (= (pilish-speak-chunker--sentence-cut s 700) 700)))
+  ;; Long, blank well before the limit: cut there, never 0.
+  (let* ((tail (make-string 750 ?x))
+         (s (concat "word " tail)))
+    (should (= (pilish-speak-chunker--sentence-cut s 700) 5))))
 
 (ert-deftest pilish-speak-settled-not-aborted-keeps-queue ()
   "agent_settled with JSON false must not clear the queue.

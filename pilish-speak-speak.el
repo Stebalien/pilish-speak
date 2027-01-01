@@ -27,19 +27,6 @@ written, so clearing takes effect at the stop, not here.")
 (defvar pilish-speak--next-id 0
   "Slot id counter.")
 
-(defcustom pilish-speak-slot-timeout 90
-  "Seconds the playing slot may be held before it is force-freed.
-A backend whose DONE callback never fires -- a swallowed error in a
-process sentinel, a killed fetch -- would otherwise wedge the pump
-forever: requests keep going out (prefetch is independent) while
-nothing plays.  Generous because a slot covers fetch plus writing
-the entry's bytes, not playback."
-  :type 'number
-  :group 'pilish-speak)
-
-(defvar pilish-speak--slot-timer nil
-  "Timer force-freeing a stuck slot, or nil.")
-
 (declare-function pilish-speak-player-discard "pilish-speak-player")
 (defvar pilish-speak-player-start-function #'ignore
   "Called as (FUNCTION TEXT DONE), DONE being (CALLBACK &optional ERROR).
@@ -114,10 +101,7 @@ backend without prefetch support stays `ignore'.")
                (or (null session)
                    (equal (plist-get playing :session) session)))
       ;; Never rely on the player's done callback to free the slot: a
-      ;; killed process may die without one, wedging the pump forever.
-      (when pilish-speak--slot-timer
-        (cancel-timer pilish-speak--slot-timer)
-        (setq pilish-speak--slot-timer nil))
+      ;; killed process may die without one; the clearer frees it.
       (setq pilish-speak--playing nil)
       (funcall pilish-speak-player-stop-function)
       (pilish-speak--pump)))
@@ -131,59 +115,44 @@ backend without prefetch support stays `ignore'.")
 
 ;;;; Pump.
 
-(defun pilish-speak--slot-expire (entry)
-  "Force-free the slot if it is still held by ENTRY.
-Stops playback: the wedged entry may hold a live fetch that would
-otherwise interleave its bytes with the next entry's on the
-stream, and a truncated stream beats a garbled one."
-  (setq pilish-speak--slot-timer nil)
-  (when (eq pilish-speak--playing entry)
-    (lwarn 'pilish-speak :warning
-           "Playback slot stuck on %S for %ss; stopping and resuming"
-           (substring (plist-get entry :text) 0
-                      (min 40 (length (plist-get entry :text))))
-           pilish-speak-slot-timeout)
-    (setq pilish-speak--playing nil)
-    (funcall pilish-speak-player-stop-function)
-    (pilish-speak--pump)))
-
 (defun pilish-speak--pump ()
-  "Start the next queued entry if idle."
+  "Start the next queued entry if idle.
+No watchdog here, on purpose: every fetch is bounded by curl
+\`--max-time', every backend path calls DONE (or signals through the
+\`condition-case' below), and a timer that force-resumed the pump
+turned single-entry bugs into out-of-order, duplicated speech --
+papering over exactly what it should have surfaced.  A slot that
+never frees is now a bug to fix, loudly."
   (when (and (not pilish-speak--playing)
              pilish-speak-queue)
     (let ((entry (pop pilish-speak-queue)))
       (setq pilish-speak--playing entry)
-      (when-let* ((timer (and (> pilish-speak-slot-timeout 0)
-                              (run-with-timer pilish-speak-slot-timeout nil
-                                              #'pilish-speak--slot-expire
-                                              entry))))
-        (setq pilish-speak--slot-timer timer))
-      ;; Start FIRST: it consumes a matching ready buffer or in-flight
-      ;; prefetch, freeing the slot.  Then prefetch the new queue head
-      ;; (order matters: prefetching first saw the slot still held by
-      ;; the fetch start is about to adopt, and the no-op guard lost
-      ;; the one prefetch that mattered).
-      ;; A synchronous error must not consume the slot: the watchdog
-      ;; only covers the asynchronous ones a sentinel swallows.
-      (condition-case err
-          (funcall pilish-speak-player-start-function
-                   (plist-get entry :text)
-                   (lambda (&optional _error)
-                     ;; Drop playback if it was cleared meanwhile.
-                     (when (eq pilish-speak--playing entry)
-                       (when pilish-speak--slot-timer
-                         (cancel-timer pilish-speak--slot-timer)
-                         (setq pilish-speak--slot-timer nil))
-                       (setq pilish-speak--playing nil))
-                     (pilish-speak--pump)))
-        ((debug error)
-         (lwarn 'pilish-speak :error "Player backend failed: %S" err)
-         (when (eq pilish-speak--playing entry)
-           (when pilish-speak--slot-timer
-             (cancel-timer pilish-speak--slot-timer)
-             (setq pilish-speak--slot-timer nil))
-           (setq pilish-speak--playing nil))
-         (pilish-speak--pump)))
+      ;; Release frees the slot iff ENTRY still holds it (a late
+      ;; DONE for a cleared entry stays inert), THEN pumps: nothing
+      ;; pump can throw may strand the slot, because the slot is
+      ;; already free when pump runs.
+      (let ((release (lambda ()
+                       (when (eq pilish-speak--playing entry)
+                         (setq pilish-speak--playing nil)))))
+        ;; Start FIRST: it consumes a matching ready buffer or
+        ;; in-flight prefetch.  Then prefetch the new queue head
+        ;; (order matters: prefetching first saw the slot still held
+        ;; by the fetch start is about to adopt, and the no-op guard
+        ;; lost the one prefetch that mattered).
+        (condition-case err
+            (funcall pilish-speak-player-start-function
+                     (plist-get entry :text)
+                     (lambda (&optional _error)
+                       (funcall release)
+                       (condition-case inner
+                           (pilish-speak--pump)
+                         ((debug error)
+                          (lwarn 'pilish-speak :error
+                                 "Pump after done failed: %S" inner)))))
+          ((debug error)
+           (lwarn 'pilish-speak :error "Player backend failed: %S" err)
+           (funcall release)
+           (pilish-speak--pump))))
       (when-let* ((next (car pilish-speak-queue)))
         (funcall pilish-speak-player-prepare-function
                  (plist-get next :text))))))

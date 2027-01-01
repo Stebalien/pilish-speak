@@ -139,25 +139,32 @@ callbacks so cleared speech cannot resurface.")
 ;;;; Paragraph chunker for streamed prose.
 
 (defun pilish-speak-chunker--sentence-cut (s limit)
-  "Last sentence boundary at or before LIMIT in S.
-Falls back to a nearby blank so a cut never splits a word; for S
-longer than LIMIT the result is always positive."
+  "Last sentence boundary at or before LIMIT in S, or 0 if none.
+Falls back to a nearby blank so a cut never splits a word.  May
+return 0 even when S is long: identifier-dense prose can go that
+far without a sentence ending or a blank (real case: this very
+function's caller met a 54-char fragment mid-paragraph and the
+resulting signal killed the process filter, duplicating speech
+from the sentinel's reprocessed buffer)."
   (let ((best 0)
-        (pos 0))
+        (pos 0)
+        (cap (min limit (length s))))
     (while (let ((m (string-match "[.!?][\"')]*[ \t\n]" s pos)))
-             (when m
-               (if (<= (match-end 0) limit)
-                   (progn (setq best (match-end 0))
-                          (setq pos (match-end 0))
-                          t)
-                 nil))))
+             (when (and m (<= (match-end 0) cap))
+               (setq best (match-end 0))
+               (setq pos (match-end 0))
+               t)))
     (cond
      ((> best 0) best)
      ((>= (length s) limit)
-      (or (save-match-data
-            (and (string-search " " s (- limit 40))
-                 (1+ (string-search " " s (- limit 40)))))
-          (min limit (length s))))
+      ;; Walk back from the cap for a blank.  A negative FROM is
+      ;; NOT an option: string-search counts it from the string's
+      ;; end and signals once the paragraph is shorter than the
+      ;; offset.
+      (let ((probe cap))
+        (while (and (> probe 0) (not (eq ?\s (aref s (1- probe)))))
+          (setq probe (1- probe)))
+        (if (> probe 0) probe cap)))
      (t 0))))
 
 (defun pilish-speak-chunker (emit limit)
