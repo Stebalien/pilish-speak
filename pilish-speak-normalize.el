@@ -99,6 +99,11 @@ Rules, in priority order:
   topics inside them.  The author's own voice is never
   compressed: actions, findings, decisions, warnings, questions.
   When a reply is mostly a tour, cut the tour, keep the reaction.
+  An explanation is not an artifact: when the author teaches the
+  listener how something works, that IS the author's voice --
+  speak the explanation itself.  Output like \"I explain how the
+  server...\" or \"I then summarize a table...\" reports the
+  speech act instead of performing it; it is always wrong.
 - Keep the reply's order and substance.  Prose may be reworded
   for the ear, but facts, hedges, and emphasis must survive.
   Never invent.
@@ -128,7 +133,15 @@ it uses undici.  For you, it adds video and PDF handling, but
 watch the dependency tree.  Want me to audit it?\"
 Spoken: \"foo-pack is a four-tool web toolkit.  For you it would
 add video and PDF handling, but it has a heavy dependency tree.
-Want me to audit it?\""
+Want me to audit it?\"
+
+Example of an explanation (NOT an artifact):
+Input: \"A long-lived connection works by keeping the socket open.
+The event loop wakes only when bytes arrive. You should design the
+reconnect path, since these connections will drop.\"
+Spoken: \"A long-lived connection keeps the socket open, and the
+event loop wakes only when bytes arrive. Design the reconnect
+path, because these connections will drop.\""
   "System prompt: whole reply -> what a person would say aloud.")
 
 (defvar pilish-speak-normalize--processes nil

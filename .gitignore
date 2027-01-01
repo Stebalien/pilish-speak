@@ -1,1 +1,4 @@
 *.elc
+
+# Working notes, not versioned
+TODO.md
