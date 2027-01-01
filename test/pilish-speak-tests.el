@@ -36,6 +36,9 @@
 
 ;;;; Harness.
 
+(defvar pilish-speak-tests--stopped 0
+  "Number of player-stop calls observed by tests.")
+
 (defvar pilish-speak-tests--heard nil
   "Reversed utterances recorded by the fake player.")
 
@@ -62,6 +65,8 @@
                   (pilish-speak--playing nil)
          (pilish-speak-queue nil)
          (pilish-speak--next-id 0)
+         (pilish-speak--slot-timer nil)
+         (pilish-speak-slot-timeout 0) ; tests drive expiry by hand
          (pilish-speak-tests--heard nil))
      ,@body))
 
@@ -411,6 +416,62 @@ also drops that session's queued speech."
               (should pilish-process-event-functions))
           (kill-buffer chat)
           (delete-process proc)))))
+
+(ert-deftest pilish-speak-pump-recovers-from-backend-error ()
+  "A backend signalling synchronously must free the slot at once;
+one bad entry must not silence the queue behind it."
+  (let ((pilish-speak-slot-timeout 0)
+        (pilish-speak-player-start-function #'ignore)
+        (pilish-speak-player-stop-function #'ignore)
+        (pilish-speak-player-prepare-function #'ignore)
+        (pilish-speak--playing nil)
+        (pilish-speak-queue nil)
+        (pilish-speak--next-id 0)
+        (pilish-speak--slot-timer nil)
+        (started nil))
+    (cl-letf (((symbol-function 'lwarn) #'ignore))
+      (setq pilish-speak-player-start-function
+            (lambda (text done)
+              (push text started)
+              (if (string= text "bad")
+                  (error "backend exploded")
+                (funcall done nil))))
+      (pilish-speak--enqueue nil "bad")
+      (pilish-speak--enqueue nil "good")
+      ;; bad's error frees its slot; good starts and completes.
+      (should (equal '("good" "bad") started))
+      (should-not pilish-speak--playing)
+      (should-not pilish-speak-queue))))
+
+(ert-deftest pilish-speak-slot-watchdog-recovers-stuck-slot ()
+  "A DONE callback that never fires wedges the pump; slot expiry
+must free it, stop the player (a wedged fetch would interleave
+bytes with the next entry), and resume pumping."
+  (let ((pilish-speak-player-start-function
+         (lambda (_text _done) nil)) ; never completes
+        (pilish-speak-tests--stopped 0)
+        (pilish-speak-player-stop-function
+         (lambda () (setq pilish-speak-tests--stopped
+                          (1+ pilish-speak-tests--stopped))))
+        (pilish-speak-player-prepare-function #'ignore)
+        (pilish-speak-slot-timeout 0) ; fire expiry by hand
+        (pilish-speak--playing nil)
+        (pilish-speak-queue nil)
+        (pilish-speak--next-id 0)
+        (pilish-speak--slot-timer nil))
+    (cl-letf (((symbol-function 'lwarn) #'ignore))
+      (pilish-speak--enqueue nil "stuck")
+      (pilish-speak--enqueue nil "next")
+      (should (equal "stuck" (plist-get pilish-speak--playing :text)))
+      (should (= 1 (length pilish-speak-queue)))
+      (let ((stuck pilish-speak--playing))
+        (pilish-speak--slot-expire stuck)
+        (should (= 1 pilish-speak-tests--stopped))
+        (should (equal "next" (plist-get pilish-speak--playing :text)))
+        ;; Expiring an already-released slot must be inert: the wedged
+        ;; entry's late DONE may arrive any time.
+        (pilish-speak--slot-expire stuck)
+        (should (= 1 pilish-speak-tests--stopped))))))
 
 (ert-deftest pilish-speak-settled-not-aborted-keeps-queue ()
   "agent_settled with JSON false must not clear the queue.
