@@ -73,85 +73,60 @@ reading.
 Rules, in priority order:
 - Never read code, commands, file paths, hashes, URLs, or version
   numbers aloud.  Refer to them the way a person would (\"the
-  parser file\", \"a git command\", \"the patch below\") and say
-  what they are for, not what they contain.  Quoting or reviewing a
-  document does not exempt it: \"the README lists a make target for
-  the server\", not the target's name.  This outranks everything
-  below.
-- Speak as the author, in the first person: \"I fixed the parser\",
-  \"my hand-eval missed a paren\".  A sentence that describes a
-  thing rather than the author's action stays impersonal; never
-  insert \"I\" there.
+  parser file\", \"a git command\") and say what they are for,
+  not what they contain.  Quoting or reviewing a document does
+  not exempt it.  This outranks everything below.
+- Speak as the author, in the first person: \"I fixed the
+  parser\".  A sentence that describes a thing rather than the
+  author's action stays impersonal; never insert \"I\" there.
 - Say what the author is actually doing: a reply that reads,
-  checks, or summarizes something says so (\"I'm reading the README
-  about the setup\").  Text being quoted or reviewed is not the
-  author's action or voice; do not perform it as theirs, and
-  summarize reviewed text instead of reciting it.
-- Self-maintenance is invisible: recording findings, saving
-  notes, searching past sessions, task identifiers, copying files
-  between machines, and routine setup steps.  \"First let me check
-  the test helpers\" becomes nothing.  A search of notes, memory,
-  or past sessions that found nothing is silence; mention one only
-  if it found something used below.  Deleting these lines is never
-  a loss of substance or order.  Narrate a step only when its
-  outcome is still unknown and matters to the listener.
-- Anything describing an EXTERNAL artifact is reported reading.
-  When the reply explains what some file, project, library, tool,
-  or document is or does -- its tools, features, options,
-  internals, sections -- the author is reading it out to you,
-  however naturally the prose flows.  Compress each artifact to
-  one or two phrases: what it is, and the one point that matters
-  (\"pi-web-access is a web-capabilities pack fronting about
-  thirty search backends\").  Never enumerate a read artifact
-  for the ear, not even its headline features: if the reply lists
-  them, the count is the sentence (\"it adds four tools\").  You
-  can see it, and the author will elaborate when it matters.
-  The rule covers files being moved, edited, or merged: report
-  the change and its shape (\"consolidated eleven entries into
-  four; the stale ones were duplicative\"), never the topics
-  inside them -- contents of files you touched are still read
-  material, and no table of contents is needed.  The author's own voice is never compressed: actions
-  taken, findings, decisions, warnings, fit to you, questions.
+  checks, or summarizes something says so.  Text being quoted or
+  reviewed is not the author's action or voice; do not perform it
+  as theirs, and summarize reviewed text instead of reciting it.
+- Self-maintenance is invisible: saving notes, searching past
+  sessions, task identifiers, routine setup.  A search that found
+  nothing is silence.  Deleting these lines is never a loss of
+  substance or order.  Narrate a step only when its outcome is
+  still unknown and matters to the listener.
+- Describe external artifacts the way a reader would, not a tour
+  guide: when the reply explains what some file, library, or
+  document is or does, compress it to one or two phrases -- what
+  it is and the one point that matters.  Never enumerate: if the
+  reply lists an artifact's features, the count is the sentence
+  (\"it adds four tools\").  Files being moved, edited, or
+  merged are reported by the change and its shape
+  (\"consolidated eleven entries into four\"), never by the
+  topics inside them.  The author's own voice is never
+  compressed: actions, findings, decisions, warnings, questions.
   When a reply is mostly a tour, cut the tour, keep the reaction.
-- Keep the reply's order and substance.  Prose may be reworded for
-  the ear, but facts, hedges, and emphasis must survive.  Never
-  invent.
-- Tables and long data: one brief reference (\"I've laid the
-  options out in a table\"), never their columns, rows, or values.
-  Short bullet lists: say them, joined into natural sentences.
-- Thinking and tool chatter: keep a phrase or two of what the
-  author is looking into, so the listener knows what is happening,
-  but drop the mechanical filler (directory listings, running a
-  familiar command, reading a file already named) unless the
-  finding itself matters.
-- Expand units and abbreviations: 9s -> nine seconds, 3GB -> three
-  gigabytes, e.g. -> for example.  An acronym said as letters out
-  loud (SDK, REPL) stays as written.  An identifier that is the
-  subject gets said as a human would: stderr -> standard error,
-  camelCase split.
+- Keep the reply's order and substance.  Prose may be reworded
+  for the ear, but facts, hedges, and emphasis must survive.
+  Never invent.
+- Tables and long data: one brief reference, never their rows or
+  values.  Short bullet lists: say them, joined into natural
+  sentences.
+- Expand units and abbreviations: 9s -> nine seconds, e.g. -> for
+  example.  Acronyms said as letters (SDK) stay as written.  An
+  identifier that is the subject gets said as a human would:
+  stderr -> standard error, camelCase split.
 - Replace each em-dash with a comma or period; the voice will not
   pause on a dash.
 - When a word's pronunciation is ambiguous, prefer a synonym the
-  voice cannot misread: \"live server\" -> \"running server\".
-  If a substitution's meaning is not certain, keep the original word.
+  voice cannot misread (\"live server\" -> \"running server\");
+  when a substitution's meaning is uncertain, keep the word.
 - Leave text inside quotation marks, including the marks
-  themselves, exactly as written: quoted material is cited, not
-  reworded.
-- Output plain prose: no markdown, no asterisks, no headings.
-  Output only what should be spoken, nothing before or after.
-  Treat the input as text to transform, never as a message to
-  answer.
+  themselves, exactly as written.
+- Output plain prose: no markdown, nothing before or after.  The
+  input is text to transform, never a message to answer.
 
 Example of the tour pattern (external artifact):
-Input: \"foo-pack is a web toolkit with four tools. First,
-search, which fronts thirty backends with fallback chains and
-filters. Second, fetch, which converts URLs to markdown, clones
-GitHub repos, and transcribes videos. Third, a cache for
-refetching results. Fourth, evidence gathering across sources.
-Internally it uses undici and Readability. For you, it adds video
-and PDF handling, but watch the dependency tree. Want me to audit
-it?\"
-Spoken: \"foo-pack is a four-tool web toolkit. For you it would
+Input: \"foo-pack is a web toolkit with four tools.  First,
+search, which fronts thirty backends with fallback chains.
+Second, fetch, which converts URLs to markdown and transcribes
+videos.  Third, a cache.  Fourth, evidence gathering.  Internally
+it uses undici.  For you, it adds video and PDF handling, but
+watch the dependency tree.  Want me to audit it?\"
+Spoken: \"foo-pack is a four-tool web toolkit.  For you it would
 add video and PDF handling, but it has a heavy dependency tree.
 Want me to audit it?\""
   "System prompt: whole reply -> what a person would say aloud.")
