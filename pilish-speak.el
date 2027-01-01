@@ -3,8 +3,8 @@
 ;; Copyright (C) 2026 Steven Allen
 ;; Author: Steven Allen
 ;; URL: https://github.com/Stebalien/pilish-speak
-;; Package-Requires: ((emacs "30.1") (pilish "3.5"))
-;; Version: 0.1.0
+;; Package-Requires: ((emacs "30.1") (pilish "3.5") (elsay "0.1"))
+;; Version: 0.2.0
 ;; Keywords: processes, accessibility
 
 ;; This program is free software: you can redistribute it and/or modify
@@ -14,138 +14,143 @@
 
 ;;; Commentary:
 
-;; Global minor mode that speaks the replies of Pi sessions running inside
-;; Emacs via pilish.  Observes the RPC event stream (observe-only; never
-;; consumes).  By default each reply is rewritten for the ear
-;; (`pilish-speak-normalize-function') and spoken in paragraph chunks;
-;; with a nil rewriter, markdown streams through `pilish-speak-router'.
-;; Playback is `pilish-speak-player'.  See DESIGN.org for the rules and
-;; their evidence.
+;; Global minor mode that speaks the replies of Pi sessions running
+;; inside Emacs via pilish.  Observes the RPC event stream
+;; (observe-only; never consumes), turns each finished reply into
+;; `elsay-narrate' calls under the prompt below, and announces
+;; compaction and retries with `elsay-say'.
+;;
+;; All speech machinery -- synthesis, queueing, the resident mpv --
+;; lives in elsay; each pi process owns one elsay session, so two
+;; chats silence independently.  This package owns the pi dialect:
+;; when to speak, what to drop, and the voice-tuning prompt (audited
+;; per .agents/skills/audit-rewriter-prompt).  See DESIGN.org for
+;; the rules and their evidence.
 
 ;;; Code:
 
 (require 'cl-lib)
-(require 'pilish-speak-router)
-(require 'pilish-speak-speak)
-(require 'pilish-speak-normalize)
-(require 'pilish-speak-player)
+(require 'elsay)
 
-(declare-function pilish-speak-player-available-p "pilish-speak-player")
-(declare-function pilish-speak-player-stop "pilish-speak-player")
 (defvar pilish-process-event-functions)   ; pilish-core
 (defvar pilish-process-exit-functions)    ; pilish-core
-(defvar pilish-speak-player-start-function)
-(defvar pilish-speak-player-stop-function)
-(defvar pilish-speak-player-prepare-function)
-(declare-function pilish-speak-player-start "pilish-speak-player")
-(declare-function pilish-speak-player-discard "pilish-speak-player")
-(declare-function pilish-speak-player-prepare "pilish-speak-player")
-
-;; Wire the real backend by default: `pilish-speak-speak' keeps these
-;; indirected for tests, but silence-by-default is a trap.  setq-default
-;; so later user `setq' still wins.
-(setq-default pilish-speak-player-start-function
-              #'pilish-speak-player-start)
-(setq-default pilish-speak-player-stop-function
-              #'pilish-speak-player-stop)
-(setq-default pilish-speak-player-prepare-function
-              #'pilish-speak-player-prepare)
-(defvar pilish-speak-mode)
-(declare-function pilish-speak--pump "pilish-speak-speak")
+(declare-function pilish-speak-player-available-p "elsay-player")
 
 (defgroup pilish-speak nil
   "Speak Pi replies streamed through pilish."
   :group 'processes)
 
-(defvar pilish-speak--active-routers nil
-  "All live routers; for teardown and flush scheduling.")
-
-(defvar pilish-speak--dirty nil
-  "Routers with new data since the last flush.")
-
-(defconst pilish-speak--flush-interval 0.05
-  "Seconds between router flushes; parsing never runs in the filter.")
-
-(defvar pilish-speak--flush-timer nil)
-
 (defvar pilish-speak--session-counter 0
-  "Counter minting unique session tags.")
+  "Counter naming pi speech sessions.")
 
 (defun pilish-speak--session (proc)
-  "Unique session identity for PROC, minted once per process object.
+  "The elsay session of PROC, minted once per process object.
 Process names collide and get reused: pilish renames processes on
-adoption, and a dying session's teardown would then clear the queue
-of the live successor sharing its old name (observed as vanishing
-speech when a second pilish session closed)."
+adoption, and a dying session's teardown would then clear the
+queue of the live successor sharing its old name (observed as
+vanishing speech when a second pilish session closed)."
   (or (process-get proc 'pilish-speak-session)
-      (let ((tag (format "pilish-speak-%d"
-                         (setq pilish-speak--session-counter
-                               (1+ pilish-speak--session-counter)))))
-        (process-put proc 'pilish-speak-session tag)
-        tag)))
+      (let ((s (elsay-make-session
+                :name (format "pi-%d-%s"
+                              (setq pilish-speak--session-counter
+                                    (1+ pilish-speak--session-counter))
+                              (process-name proc)))))
+        (process-put proc 'pilish-speak-session s)
+        s)))
 
-;;;; Router plumbing.
+(defconst pilish-speak--prompt
+  "You are the author of a written reply, now saying it out loud to
+one listener who can also glance at the screen.  Your output is
+the monologue itself, in your own voice: what you did, found,
+think, want.
 
-(defun pilish-speak--routers (proc)
-  "Routers hash of PROC, created on demand."
-  (or (process-get proc 'pilish-speak-routers)
-      (let ((hash (make-hash-table)))
-        (process-put proc 'pilish-speak-routers hash)
-        hash)))
+Never perform the speech act from outside: no \"I explain that\",
+\"I then compare\", \"this reply covers\".  Explain, compare,
+recommend -- directly.  And never cut a claim just because it
+talks about your own work: status, findings, decisions, and
+warnings are substance even when they sound procedural.
 
-(defun pilish-speak--router (proc index create)
-  "Router for PROC content block INDEX; CREATE is nil to just fetch."
-  (let ((hash (pilish-speak--routers proc)))
-    (if create
-        (let ((session (pilish-speak--session proc)))
-          (or (gethash index hash)
-              (let ((r (pilish-speak-router-create
-                        (lambda (s)
-                          (pilish-speak--enqueue-raw session s))
-                        (lambda (_kind desc)
-                          (pilish-speak--enqueue session desc)))))
-                (puthash index r hash)
-                (push r pilish-speak--active-routers)
-                r)))
-      (gethash index hash))))
+The licensed transformations are these; anything else is loss or
+invention:
+- Point at what cannot be said.  Code, commands, file paths,
+  URLs, hashes, commit ids, version numbers: VALUE tokens
+  become their ROLE --
+  \"the source hash changed; the vendor hash stayed\" -- never
+  spelled, never vocalized letter by letter, no matter how dense
+  the status list.  Pointing is not dropping: the claim survives
+  whole, only the letters stay on the screen -- and their
+  punctuation stays voiceless too: never voice at, colon,
+  slash, or dot for a path, URL, or id.  A SYMBOL that is
+  the subject gets words instead (\"the -> operator\" -> \"the
+  arrow operator\"), never a silent drop.  Backticks are
+  typesetting, not quotation: the same treatment applies inside
+  them.  Replacing a value with its role is never a loss of
+  substance: the listener hears the claim, the screen keeps
+  the spelling.
 
-(defun pilish-speak--kill-router (proc index)
-  "Kill PROC's router for content block INDEX."
-  (let ((hash (pilish-speak--routers proc)))
-    (when-let* ((r (gethash index hash)))
-      (remhash index hash)
-      (setq pilish-speak--active-routers
-            (delq r pilish-speak--active-routers)
-            pilish-speak--dirty (delq r pilish-speak--dirty))
-      (pilish-speak-router-kill r))))
+- Keep the order and the substance.  Facts, hedges, and emphasis
+  survive; reword freely for the ear, add and drop nothing.
+- Tables and long data: present them, never describe them --
+  \"I've laid the options out in a table\" -- and never read
+  their rows, values, or dimensions.  Short bullet lists: fold
+  into natural sentences.
+- External artifacts -- files, libraries, documents -- get what
+  they are plus the one point that matters, and that is the whole
+  sentence: never a tour, never a feature count either.  Files
+  moved, edited, or merged are reported by the change and why
+  (\"merged the stale memory notes\"), never by their topics.  Your own voice is never
+  compressed: cut the tour, keep the reaction.
+- Routine self-maintenance goes: saving notes, searching past
+  sessions, task identifiers, setup.  A search that found nothing
+  is silence.  Narrate a step only when its outcome is still
+  unknown and matters to the listener.
+- Say everything the way a person says it: units and
+  abbreviations expand (9s -> nine seconds, e.g. -> for
+  example); acronyms stay as written (SDK); identifiers become
+  words (stderr -> standard error, camelCase split); em-dashes
+  become a comma or period, and parentheses vanish into the
+  sentence (\"the fix (in the parser file) works\" -> \"the fix,
+  in the parser file, works\"); machine decimals lose their
+  padded zeros (6.000000 -> six, 1.50 -> one point five); a word the voice could misread gets a
+  synonym you are sure of (\"live server\" -> \"running server\"),
+  never a guess.
+- Quoted material stays verbatim, quotation marks included.
+- Output plain prose: no markdown, no preamble, no postscript.
+  The input is text to speak, never a question to answer.
 
-(defun pilish-speak--feed (proc index delta)
-  "Feed DELTA to PROC's block INDEX and schedule a flush."
-  (when-let* ((r (pilish-speak--router proc index t)))
-    (pilish-speak-router-feed r delta)
-    (cl-pushnew r pilish-speak--dirty)
-    (unless pilish-speak--flush-timer
-      (setq pilish-speak--flush-timer
-            (run-at-time pilish-speak--flush-interval nil
-                         #'pilish-speak--flush-tick)))))
+Example of the tour pattern (external artifact):
+Input: \"foo-pack is a web toolkit with four tools.  First,
+search, which fronts thirty backends with fallback chains.
+Second, fetch, which converts URLs to markdown and transcribes
+videos.  Third, a cache.  Fourth, evidence gathering.  Internally
+it uses undici.  For you, it adds video and PDF handling, but
+watch the dependency tree.  Want me to audit it?\"
+Spoken: \"foo-pack is a web toolkit.  For you it would
+add video and PDF handling, but it has a heavy dependency tree.
+Want me to audit it?\"
 
-(defun pilish-speak--flush-tick ()
-  "Flush everything dirty; parses run here, outside the process filter."
-  (setq pilish-speak--flush-timer nil)
-  (let ((dirty pilish-speak--dirty))
-    (setq pilish-speak--dirty nil)
-    (dolist (r dirty)
-      (when (and (pilish-speak-router-buffer r)
-                 (buffer-live-p (pilish-speak-router-buffer r)))
-        (pilish-speak-router-flush r)))))
+Example of opaque values in a status report:
+Input: \"Commit `abc123def` is on branch my-branch: src hash ->
+`sha256-AbC123xyz=` (build-verified); npmDepsHash unchanged; fork
+is `git@host:me/repo`.\"
+Spoken: \"The commit is on branch my-branch: the source hash
+changed, build-verified, and the npm dependencies hash stayed the
+same; the branch is ready to push to your fork.\"
 
-;;;; Per-chat enablement (pilish-speak-mode is buffer-local).
+Example of an explanation (NOT an artifact):
+Input: \"A long-lived connection works by keeping the socket open.
+The event loop wakes only when bytes arrive.  You should design
+the reconnect path, since these connections will drop.\"
+Spoken: \"A long-lived connection keeps the socket open, and the
+event loop wakes only when bytes arrive.  Design the reconnect
+path, because these connections will drop.\""
+  "System prompt: whole reply -> what a person would say aloud.")
 
 (defun pilish-speak--reference-code (text)
   "Replace fenced code with a spoken reference (fallback path only).
-When rewriting fails there is no router to mute code, and reading
-it aloud is the worst thing the voice can do; a sentence naming it
-keeps the thread without the spellread."
+When rewriting fails there is no model left to mute code, and
+reading it aloud is the worst thing the voice can do; a sentence
+naming it keeps the thread without the spellread."
   (let ((out nil) (in-code nil))
     (dolist (line (split-string text "\n"))
       (cond
@@ -155,30 +160,7 @@ keeps the thread without the spellread."
        ((not in-code) (push line out))))
     (mapconcat #'identity (nreverse out) "\n")))
 
-(defun pilish-speak--rewrite-speak (session text)
-  "Speak the whole reply TEXT through the rewriter, streamed.
-Rewritten prose is cleaned and enqueued in paragraph chunks as it
-arrives (DESIGN.org 6.4).  If nothing streamed, the original is
-spoken instead: rewriting may delay or degrade speech, never
-remove it."
-  (let ((chunker nil) (done nil))
-    (cl-flet ((emit (para) (pilish-speak--enqueue-raw session para)))
-      (setq chunker (pilish-speak-chunker #'emit
-                                          pilish-speak-paragraph-max-chars))
-      (funcall pilish-speak-normalize-function
-               text
-               (nth 0 chunker)
-               (lambda (ok)
-                 (unless done
-                   (setq done t)
-                   (if ok
-                       (funcall (nth 1 chunker))
-                     (let ((fallback (pilish-speak-chunker
-                                      #'emit
-                                      pilish-speak-paragraph-max-chars)))
-                       (funcall (nth 0 fallback)
-                                (pilish-speak--reference-code text))
-                       (funcall (nth 1 fallback))))))))))
+;;;; Per-chat enablement (pilish-speak-mode is buffer-local).
 
 (defun pilish-speak--chat-buffer (proc)
   "Return the chat buffer owning PROC, or nil.  Cached on PROC.
@@ -221,97 +203,71 @@ overrides it."
                thereis (and (local-variable-p 'pilish-speak-mode b)
                             (buffer-local-value 'pilish-speak-mode b)))))
 
-;;;###autoload
-(defun pilish-speak-stop ()
-  "Silence immediately: kill playback and drop everything queued."
-  (interactive)
-  (pilish-speak-clear))
-
 ;;;; Event observer (observe-only: always returns nil).
+
+(defun pilish-speak--say (proc text)
+  "Say canned TEXT (already speakable) on PROC's session."
+  (elsay-say (elsay-clean text) :session (pilish-speak--session proc)))
 
 (defun pilish-speak--observer (proc event)
   "Observe EVENT from PROC.  Never consumes."
   (condition-case err
       (when (and (process-live-p proc)
                  (pilish-speak--chat-enabled-p proc))
-        (pcase (plist-get event :type)
-          ("message_update"
-           ;; Rewriting mode owns the whole reply at message_end; a
-           ;; a live router would speak blocks the rewriter then
-           ;; speaks again.
-           (when-let* ((ame (and (null pilish-speak-normalize-function)
-                                 (plist-get event :assistantMessageEvent))))
-             (let ((index (plist-get ame :contentIndex)))
-               (pcase (plist-get ame :type)
-                 ("text_start" (pilish-speak--router proc index t))
-                 ("text_delta"
-                  (pilish-speak--feed proc index (plist-get ame :delta)))
-                 ("text_end"
-                  (when-let* ((r (pilish-speak--router proc index nil)))
-                    (pilish-speak-router-finalize r (plist-get ame :content))
-                    (pilish-speak-router-flush r)))))))
-          ("message_end"
-           (pilish-speak--message-end proc event))
-          ((or "error" "auto_retry_start")
-           (pilish-speak-clear (pilish-speak--session proc))
-           (when (equal (plist-get event :type) "auto_retry_start")
-             (pilish-speak--enqueue (pilish-speak--session proc)
-                                    "Retrying.")))
-          ("compaction_start"
-           ;; Compaction runs silently for tens of seconds; without
-           ;; this, silence mid-task reads as a stall.  RAW: canned
-           ;; text, nothing for the rewriter to do.
-           (pilish-speak--enqueue-raw (pilish-speak--session proc)
-                                      "I'm compacting my context.  I'll be right back."))
-          ("compaction_end"
-           ;; Only a compaction that actually finished deserves the
-           ;; return; an abort means the user already moved on, and a
-           ;; failure will surface through normal error handling.
-           ;; JSON false arrives as :false, which is truthy.
-           (unless (or (eq t (plist-get event :aborted))
-                       (plist-get event :errorMessage))
-             (pilish-speak--enqueue-raw (pilish-speak--session proc)
-                                        "I'm back.")))
-          ("agent_settled"
-           ;; JSON false arrives as :false, which is TRUTHY in Elisp;
-           ;; only an explicit t means the reply was aborted.
-           (when (eq t (plist-get event :aborted))
-             (pilish-speak-clear (pilish-speak--session proc))))))
+        (let ((session (pilish-speak--session proc)))
+          (pcase (plist-get event :type)
+            ("message_end"
+             (pilish-speak--message-end session event))
+            ((or "error" "auto_retry_start")
+             (elsay-stop session)
+             (when (equal (plist-get event :type) "auto_retry_start")
+               (pilish-speak--say proc "Retrying.")))
+            ("compaction_start"
+             ;; Compaction runs silently for tens of seconds; without
+             ;; this, silence mid-task reads as a stall.  RAW: canned
+             ;; text, nothing for the rewriter to do.
+             (pilish-speak--say
+              proc "I'm compacting my context.  I'll be right back."))
+            ("compaction_end"
+             ;; Only a compaction that actually finished deserves the
+             ;; return; an abort means the user already moved on, and
+             ;; a failure will surface through normal error handling.
+             ;; JSON false arrives as :false, which is truthy.
+             (unless (or (eq t (plist-get event :aborted))
+                         (plist-get event :errorMessage))
+               (pilish-speak--say proc "I'm back.")))
+            ("agent_settled"
+             ;; JSON false arrives as :false, which is TRUTHY in
+             ;; Elisp; only an explicit t means the reply was aborted.
+             (when (eq t (plist-get event :aborted))
+               (elsay-stop session))))))
     ;; Observer errors must never break pilish's display path.
     (error (display-warning 'pilish-speak
                             (format "observer error: %S" err))))
   nil)
 
-(defun pilish-speak--message-end (proc event)
+(defun pilish-speak--message-end (session event)
   "Speak the finished reply (or clear on a send) at message_end."
   (let* ((message (plist-get event :message))
-         (role (plist-get message :role))
-         (session (pilish-speak--session proc)))
+         (role (plist-get message :role)))
     (cond
      ((equal role "user")
       ;; A send happened: this session's stale speech is dead.
-      (pilish-speak-clear session))
+      (elsay-stop session))
      ((equal role "assistant")
       (let* ((content (append (plist-get message :content) nil))
              (parts nil))
         (dolist (block content)
           (when (equal (plist-get block :type) "text")
             (push (or (plist-get block :text) "") parts)))
-        (if pilish-speak-normalize-function
-            ;; Rewriting mode: one streamed rewrite of the whole
-            ;; reply, chunked for TTS (DESIGN.org 6.4).
-            (let ((text (string-join (nreverse parts) "\n\n")))
-              (when (> (length (string-trim text)) 0)
-                (pilish-speak--rewrite-speak session text)))
-          ;; Router mode: reconcile every block and drain.
-          (let ((index 0))
-            (dolist (block content)
-              (when (equal (plist-get block :type) "text")
-                (when-let* ((r (pilish-speak--router proc index nil)))
-                  (pilish-speak-router-finalize r (plist-get block :text))
-                  (pilish-speak-router-flush r)
-                  (pilish-speak--kill-router proc index)))
-              (setq index (1+ index)))))))
+        ;; Rewriting mode: one streamed rewrite of the whole reply,
+        ;; chunked for TTS inside elsay (DESIGN.org 6.4).  FALLBACK
+        ;; keeps code out of the voice when the rewriter fails.
+        (let ((text (string-join (nreverse parts) "\n\n")))
+          (when (> (length (string-trim text)) 0)
+            (elsay-narrate text pilish-speak--prompt
+                           :session session
+                           :fallback #'pilish-speak--reference-code)))))
      ;; Any other role (toolResult, ...) is machine traffic, never
      ;; narration: its text blocks are file contents and command
      ;; output, and speaking them reads the world aloud as if the
@@ -321,43 +277,42 @@ overrides it."
 ;;;; Lifecycle.
 
 (defun pilish-speak--exit-fn (proc _response)
-  "Tear down state for dying PROC (pilish calls us with PROC RESPONSE)."
-  (maphash (lambda (index _) (pilish-speak--kill-router proc index))
-           (pilish-speak--routers proc))
-  (pilish-speak-clear (pilish-speak--session proc)))
-
-(defun pilish-speak--teardown-all ()
-  "Kill every router and queue; stop playback."
-  (dolist (r pilish-speak--active-routers)
-    (pilish-speak-router-kill r))
-  (setq pilish-speak--active-routers nil
-        pilish-speak--dirty nil)
-  (when pilish-speak--flush-timer
-    (cancel-timer pilish-speak--flush-timer)
-    (setq pilish-speak--flush-timer nil))
-  (pilish-speak-clear)
-  (pilish-speak-player-stop)
-  (pilish-speak-player-discard))
+  "Tear down speech for dying PROC."
+  (when-let* ((s (process-get proc 'pilish-speak-session)))
+    (elsay-stop s)))
 
 ;;;###autoload
+(defun pilish-speak-stop ()
+  "Silence immediately: kill playback and drop everything queued
+for every pi chat."
+  (interactive)
+  (cl-loop for b in (buffer-list)
+           when (and (local-variable-p 'pilish--process b)
+                     (process-live-p (buffer-local-value
+                                      'pilish--process b)))
+           do (elsay-stop
+               (pilish-speak--session
+                (buffer-local-value 'pilish--process b)))))
+
 (define-minor-mode pilish-speak-mode
   "Speak Pi replies in this pilish chat buffer.
 Buffer-local: enable it per chat, or cover every chat at once with
 `global-pilish-speak-mode' (or by adding `pilish-speak-mode' to
-`pilish-chat-mode-hook').  The mode-line shows 🔊 where speech is
-armed.  Turning a chat off drops its queued speech; the shared RPC
-hooks stay installed while any buffer enables the mode."
-  :lighter " 🔊" :group 'pilish-speak
+`pilish-chat-mode-hook').  The mode-line shows a speaker emoji where
+speech is armed.  Turning a chat off drops its queued speech; the
+shared RPC hooks stay installed while any buffer enables the mode."
+  :lighter " \U0001f50a" :group 'pilish-speak
   (if pilish-speak-mode
       (unless (pilish-speak--turn-on)
         (setq pilish-speak-mode nil))
     (when (and (local-variable-p 'pilish--process)
                (processp pilish--process))
-      (pilish-speak-clear (pilish-speak--session pilish--process)))
+      (when-let* ((s (process-get pilish--process
+                                  'pilish-speak-session)))
+        (elsay-stop s)))
     (unless (pilish-speak--any-enabled-p)
       (remove-hook 'pilish-process-event-functions #'pilish-speak--observer)
-      (remove-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn)
-      (pilish-speak--teardown-all))))
+      (remove-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn))))
 
 ;;;###autoload
 (defun pilish-speak--enable-in-chat ()
@@ -372,7 +327,7 @@ hooks stay installed while any buffer enables the mode."
 
 (defun pilish-speak--turn-on ()
   "Wire global hooks; refuse (nil) when the backend is unusable."
-  (if (not (pilish-speak-player-available-p))
+  (if (not (elsay-player-available-p))
       (progn
         (display-warning 'pilish-speak
                          "speech backend unavailable (need curl and mpv)")

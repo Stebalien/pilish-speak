@@ -1,134 +1,79 @@
-#+title: pilish-speak — spoken replies for Pi in Emacs
+#+TITLE: pilish-speak --- speak your Pi chats in Emacs
 
-Minor mode that speaks Pi's assistant replies (via [[https://github.com/adamnelson/pilish][pilish]]) out loud with a
-persistent speak / don't-speak toggle.  By default each reply is first
-rewritten by a local chat model into text meant to be said: code, paths, and
-commands are named rather than read, tables get a one-line mention, and the
-voice keeps one prosodic arc per paragraph. All inference stays on a local
-OpenAI-compatible server.
+#+BEGIN_QUOTE
+Design: see [[file:DESIGN.org]] --- complete, evidence-backed (live probes,
+adversarial review).  The speech machinery lives in
+[[file:../elsay/README.org][elsay]]; this package is the Pi integration: events, announcements,
+enablement, and the voice-tuning prompt.
+#+END_QUOTE
 
-*Design:* see [[file:DESIGN.org]] — complete, evidence-backed (live RPC-event
-probes against pilish; probe fixture in ~test/fixtures/~).
+* What it does
 
-Status: implemented and tested (ert suite + live-fixture replay); wired against
-llama-swap serving Qwen3-TTS.
+A minor mode (per chat, or ~global-pilish-speak-mode~) that speaks each
+finished Pi reply aloud.  Replies are not read verbatim: an LLM
+rewrites the whole reply into what a person would *say* -- code,
+tables, hashes, and paths become brief pointers ("the parser file",
+"the source hash changed"), markdown disappears, and the result is
+spoken in paragraph chunks while it streams.  The rewriter sees only
+the assistant's prose: tool output is machine traffic, never
+narration.  Compaction gets announced ("I'm compacting my context");
+a finished one gets its "I'm back."
+
+Turn a chat's voice off and its queued speech dies with it; other
+chats keep talking.  ~M-x pilish-speak-stop~ silences every chat.
 
 * Requirements
 
-- Emacs 30+ with tree-sitter and the =markdown= / =markdown-inline= grammars
-  (set ~treesit-extra-load-path~ if the grammars are not on the default dir).
-- ~pilish~ (loads the Pi RPC session; this package hooks
-  ~pilish-process-event-functions~).
-- ~curl~ and ~mpv~.
+- Emacs 30.1+, [[https://github.com/Stebalien/pilish][pilish]], [[https://github.com/Stebalien/elsay][elsay]]
+- =curl= and =mpv=
+- A local OpenAI-compatible server: =audio/speech= with streaming PCM
+  and =chat/completions= with SSE
 
 * Install & use
 
-#+begin_src elisp
-(add-to-list 'load-path "/path/to/pilish-speak")
-(require 'pilish-speak)
-;; Point the player at your OpenAI-compatible TTS server, e.g. llama-swap
-;; serving Qwen3-TTS:
-;;   (setq pilish-speak-provider-url "http://your-server:8000/v1"
-;;         pilish-speak-tts-model "qwen3-tts-base"
-;;         pilish-speak-voice "ryan")
-(global-pilish-speak-mode 1)
-#+end_src
+#+BEGIN_SRC elisp
+(use-package elsay
+  :ensure t
+  :custom
+  (elsay-provider-url "http://localhost:8000/v1")
+  (elsay-tts-model "qwen3-tts-base")
+  (elsay-voice "your-server's-voice")
+  (elsay-rewrite-model "some-chat-model"))
 
-~pilish-speak-mode~ is a *buffer-local* minor mode: it arms speech for
-one pilish chat, and the mode-line shows 🔊 where it is on.
-~global-pilish-speak-mode~ turns it on in every (future) chat buffer;
-~M-x pilish-speak-mode~ inside one chat then overrides that locally,
-so you can mute individual chats (muting drops that chat's queued
-speech immediately).
+(use-package pilish-speak
+  :ensure t
+  :after pilish
+  :hook (pilish-chat-mode . pilish-speak-mode))
+#+END_SRC
 
-** Delivery style
+Speak mode is per-chat and manual by default; ~global-pilish-speak-mode~
+covers every chat buffer.
 
-Audio plays through one mpv process per reply — a single continuous
-stream, silence-padded between chunks — so there is no device start /
-stop per chunk and no clipping at entry boundaries.
+* Behavior notes
 
-Every chunk is a separate generation, so prosody varies between chunks
-by default.  A fixed ~seed~ tames it; the endpoint honors the seed
-(verified byte-identical output):
-
-#+begin_src elisp
-(setq pilish-speak-tts-seed 42)         ; default: steady prosody
-;; Speaking rate: the endpoint rejects speed != 1.0, so mpv stretches
-;; locally (pitch preserved):
-;; (setq pilish-speak-playback-speed 1.35)
-#+end_src
-
-** Chunk size
-
-Speech is chunked by paragraph: a bullet list or prose block is one
-TTS generation, so the voice keeps one prosodic arc per chunk instead
-of restarting per sentence.  The price is a short wait while each
-settled block is spoken as a whole.
-
-#+begin_src elisp
-;; Neural TTS degrades on very long generations (repetition loops,
-;; unstable prosody).  Paragraphs over this many characters are cut at
-;; sentence boundaries -- in router mode repacked, in rewriting mode
-;; released as they form:
-(setq pilish-speak-paragraph-max-chars 700)
-#+end_src
-
-** Rewriting mode (default)
-
-With a rewriter configured, the whole reply goes to a chat model first
-(same server as the TTS endpoint) and comes back as text meant to be
-said.  This is a different voice, not a cleaner reading:
-
-#+begin_src elisp
-(setq pilish-speak-normalize-function #'pilish-speak-normalize-llm)
-(setq pilish-speak-normalize-model "qwen3_8-flash-next") ; default
-#+end_src
-
-- Code, commands, file paths, and tables are *named, not read*: "the
-  player file", "a git command", "I've laid the options out in a
-  table" -- with full-reply context, references land on the right
-  thing, and the voice stops being a screen reader.
-- First-person where the author acts ("my hand-eval missed a paren"),
-  impersonal where it should be.
-- The rewrite *streams*: audio starts a few seconds after the reply
-  lands, not when the rewrite finishes.  Rewritten prose is spoken in
-  paragraph chunks -- a bullet list is one generation, so the voice
-  does not restart at every bullet.
-
-The rewrite is a transformation, not a summary: order and substance
-survive; incidental detail may not.  That is the point -- a spoken
-reply should tell you what is going on, not read your screen.
-
-If the rewrite fails outright, the original text is spoken instead
-(with fenced code replaced by a spoken reference): rewriting can delay
-or degrade speech, never silence it.  Any function matching
-~(TEXT ON-CHUNK ON-DONE &optional SESSION)~ can be used instead.
-Setting ~pilish-speak-normalize-function~ to nil selects the live
-markdown router instead: speech begins mid-reply as paragraph blocks
-settle, but the reply is spoken as written -- code, paths, and tables
-get announced, and every TTS call re-starts the voice.  Pick one; the
-router is not used for speech when a rewriter is set.
-
-~M-x pilish-speak-stop~ kills whatever is queued and playing.
-
-** Announcements
-
-State changes that would otherwise be silence get a spoken line, said
-as written (no rewrite): context compaction announces that the agent
-is compacting and will be right back, and an automatic retry says
-"Retrying."
-
-Note: Qwen3-TTS requires a ~voice~ speaker (baked into the checkpoint) and
-rejects any ~speed~ other than 1.0.
+- *Latency:* speech starts a few seconds after the reply lands: the
+  rewrite streams and audio begins with its first paragraph.
+- *Failure:* if the rewriter produces nothing, the original is spoken
+  with fenced code replaced by "Code is below." -- rewriting may
+  delay or degrade speech, never remove it, and never spellread code.
+- *Two chats:* each pi session owns an elsay session; they queue and
+  stop independently (their audio mixes at the sound server).
+- *The prompt:* ~pilish-speak--prompt~ is tuned against real replies,
+  not vibes; the loop is
+  =.agents/skills/audit-rewriter-prompt/SKILL.md= (sample incidents ->
+  transcribe -> compare).  It is a constant, deliberately not a
+  custom.
 
 * Tests
 
-#+begin_src sh
-PILISH_SPEAK_TS_DIR=/path/to/dir/with/libtree-sitter-markdown.so \
-emacs -Q --batch -L . -l test/pilish-speak-tests.el \
+#+BEGIN_SRC sh
+emacs -Q --batch -L . -L ../elsay -l test/pilish-speak-tests.el \
       -f ert-run-tests-batch-and-exit
-#+end_src
+#+END_SRC
+
+No server, no mpv: elsay's entry points are recorded stubs.  The
+machinery itself is tested inside elsay.
 
 * License
 
-GPL-3.0
+GPL-3.0-or-later.

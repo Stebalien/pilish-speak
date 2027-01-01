@@ -9,6 +9,13 @@ first implementation scope, [open] unresolved. Evidence markers: (probe) =
 live capture, (v3) = re-verified after review against this machine's grammar
 and Pi 1.12 dist/docs, (rev) = from adversarial review.
 
+*SPLIT (rev#18):* the speech machinery -- resident-mpv player, sessions,
+queue/pump, prefetch, chunking, rewrite transport -- now lives in
+[[file:../elsay/DESIGN.org][elsay]] (=github.com/Stebalien/elsay=).  This package is the pi dialect:
+event observation, announcements, enablement, and the audited rewriter
+prompt.  Sections below describing §3 and §6 are kept as the evidence
+record of decisions elsay inherited; read them with that in mind.
+
 * 1. Goals
 
 - A persistent *speak / don't-speak mode* (user requirement, not a per-response
@@ -76,7 +83,13 @@ Abort/retry policy (rev#1, #9):
 - Speak the aborted tail only if it ends in a complete sentence already past
   the hold line (it will, by §3.2 — nothing special needed beyond clearing).
 
-* 3. Region router: tree-sitter markdown  [done]
+* 3. Region router: tree-sitter markdown  [REMOVED rev#18]
+
+Removed outright.  Whole-reply rewriting (§6.4) subsumed it: the live
+sentence router exists to decide, block by block, what a reply may say
+aloud -- but the rewriter makes that decision with full context and
+better prose.  The grammar facts below stayed as the record of what the
+router had to know; nothing ships tree-sitter anymore.
 
 Grammar facts (all re-verified live on this machine's grammar, v3):
 - top level: ~document > section > blocks~ — flatten ~section~.
@@ -242,7 +255,12 @@ spoken in the assistant's voice.
 - [open] skip summaries when the turn used web/file tools? (aggressive;
   revisit) §9 documents the threat.
 
-* 6. Playback
+* 6. Playback  [moved to elsay]
+
+Queue, pump, player, and rewrite transport are elsay's; the mechanics
+and their measurements moved to elsay's DESIGN.org.  What follows
+documents the contract pilish-speak relies on and the history of how
+it was earned.
 
 ** 6.1 Queue (global, session-tagged)
 
@@ -401,23 +419,25 @@ streamed output is chunked and queued.
 
 * 8. Config surface
 
-Implemented surface (everything else in this document is design, not
-config):
+Implemented surface, post-split: pilish-speak itself has NO knobs.
+Everything speech-related is an elsay custom (set those in your own
+config; this package ships no defaults):
 
-| var | default | meaning |
-| pilish-speak-provider-url | http://localhost:8000/v1 | OpenAI-compatible server root; audio/speech and chat/completions derived |
-| pilish-speak-tts-model | "qwen3-tts-base" | model id |
-| pilish-speak-voice | "ryan" | baked-in speaker |
-| pilish-speak-tts-seed | 42 | fixed seed => steady prosody |
-| pilish-speak-playback-speed | nil | mpv --speed multiplier |
-| pilish-speak-player-program | "mpv" | player binary; unwrapped builds keep it off D-Bus (see docstring) |
-| pilish-speak-mpv-idle-quit | 30 | seconds idle before the resident mpv quits; 0 disables |
-| pilish-speak-player-debug | nil | echo player lifecycle events (spawn, loadfile, seek, burst end) |
-| pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
-(internal: sentence cuts shorter than 4 chars are extended; not a knob)
-| pilish-speak-normalize-function | pilish-speak-normalize-llm | whole-reply rewriter (mode switch, DESIGN.org 6.4); nil selects the router |
-| pilish-speak-normalize-model | "qwen3_8-flash-next" | rewriter chat model |
-| pilish-speak-normalize-timeout | 120 | seconds; original is spoken on timeout |
+| elsay-provider-url      | server root; audio/speech and chat/completions derived |
+| elsay-tts-model         | speech model id                                        |
+| elsay-voice             | speaker; nil lets the server choose                    |
+| elsay-tts-seed          | fixed seed => steady prosody                           |
+| elsay-rewrite-model     | chat model behind elsay-narrate                        |
+| elsay-rewrite-timeout   | seconds before a rewrite falls back                    |
+| elsay-paragraph-max-chars | chunk size guard                                     |
+| elsay-playback-speed    | mpv --speed multiplier                                 |
+| elsay-mpv-program       | player binary                                          |
+| elsay-mpv-idle-quit     | seconds idle before the resident mpv quits; 0 disables |
+| elsay-debug             | echo player lifecycle events                           |
+
+The audited rewriter prompt is ~pilish-speak--prompt~ -- a constant,
+not a custom: it is behavior, tuned only through the audit loop
+(.agents/skills/audit-rewriter-prompt).
 
 * 9. Privacy, safety, trust
 
@@ -456,15 +476,12 @@ config):
 * 11. Package layout
 
 #+begin_example
-pilish-speak.el        mode, config, lifecycle (attach/teardown), event observer
-pilish-speak-router.el hidden buffers/parsers, region walk, hold-line rule
-pilish-speak-speak.el  cleanup → slots/queue
-pilish-speak-player.el curl(PCM) + mpv with self-written WAV header, serial pump
-pilish-speak-summarize.el stage-2 jobs + cache + injection caps
-test/pilish-speak-tests.el  (batch ert, fixtures)
+pilish-speak.el             mode, lifecycle, event observer, the prompt
+test/pilish-speak-tests.el  (batch ert; stubs elsay's entry points)
 #+end_example
 
-- Requires: Emacs 30.1+ (tree-sitter), pilish. MELPA-ready headers.
+- Requires: Emacs 30.1+, pilish, [[file:../elsay/README.org][elsay]].
+- Non-interactive tests need no server, no mpv, and no grammar.
 
 * 12. Open questions
 
