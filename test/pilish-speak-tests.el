@@ -859,5 +859,18 @@ them reads the world aloud as if the assistant had authored it."
           (should-not pilish-speak-queue))
       (delete-process proc))))
 
+(ert-deftest pilish-speak-compaction-start-announces ()
+  "Silence during compaction reads as a stall; announce it once."
+  (let ((proc (pilish-speak-tests--proc "ps-compact")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak--observer proc (list :type "compaction_start"
+                                             :reason "threshold"))
+          (pilish-speak-tests--drain)
+          (should (string-search "compacting my context"
+                                 (pilish-speak-tests--heard)))
+          (should (= (length pilish-speak-queue) 0)))
+      (delete-process proc))))
+
 (provide 'pilish-speak-tests)
 ;;; pilish-speak-tests.el ends here

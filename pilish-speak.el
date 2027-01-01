@@ -257,6 +257,12 @@ overrides it."
            (when (equal (plist-get event :type) "auto_retry_start")
              (pilish-speak--enqueue (pilish-speak--session proc)
                                     "Retrying.")))
+          ("compaction_start"
+           ;; Compaction runs silently for tens of seconds; without
+           ;; this, silence mid-task reads as a stall.  RAW: canned
+           ;; text, nothing for the rewriter to do.
+           (pilish-speak--enqueue-raw (pilish-speak--session proc)
+                                      "I'm compacting my context.  I'll be right back."))
           ("agent_settled"
            ;; JSON false arrives as :false, which is TRUTHY in Elisp;
            ;; only an explicit t means the reply was aborted.

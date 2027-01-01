@@ -111,6 +111,13 @@ router is not used for speech when a rewriter is set.
 
 ~M-x pilish-speak-stop~ kills whatever is queued and playing.
 
+** Announcements
+
+State changes that would otherwise be silence get a spoken line, said
+as written (no rewrite): context compaction announces that the agent
+is compacting and will be right back, and an automatic retry says
+"Retrying."
+
 Note: Qwen3-TTS requires a ~voice~ speaker (baked into the checkpoint) and
 rejects any ~speed~ other than 1.0.
 

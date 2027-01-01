@@ -70,6 +70,9 @@ Abort/retry policy (rev#1, #9):
   ~auto_retry_start~: *clear the queue and stop playback immediately* — the
   user pressed stop or the answer is being regenerated. For retries, announce
   once: "Retrying." Do not attempt dedup of already-spoken prose.
+- ~compaction_start(reason)~: announce raw ("I'm compacting my context.  I'll
+  be right back."); compaction is silent for tens of seconds and reads as a
+  stall otherwise.  Do not clear the queue — compaction starts between turns.
 - Speak the aborted tail only if it ends in a complete sentence already past
   the hold line (it will, by §3.2 — nothing special needed beyond clearing).
 
