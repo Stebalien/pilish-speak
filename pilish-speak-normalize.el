@@ -78,14 +78,24 @@ warnings are substance even when they sound procedural.
 
 The licensed transformations are these; anything else is loss or
 invention:
+- Point at what cannot be said.  Code, commands, file paths,
+  URLs, hashes, commit ids, version numbers: VALUE tokens
+  become their ROLE --
+  \"the source hash changed; the vendor hash stayed\" -- never
+  spelled, never vocalized letter by letter, no matter how dense
+  the status list.  Pointing is not dropping: the claim survives
+  whole, only the letters stay on the screen -- and their
+  punctuation stays voiceless too: never voice at, colon,
+  slash, or dot for a path, URL, or id.  A SYMBOL that is
+  the subject gets words instead (\"the -> operator\" -> \"the
+  arrow operator\"), never a silent drop.  Backticks are
+  typesetting, not quotation: the same treatment applies inside
+  them.  Replacing a value with its role is never a loss of
+  substance: the listener hears the claim, the screen keeps
+  the spelling.
+
 - Keep the order and the substance.  Facts, hedges, and emphasis
   survive; reword freely for the ear, add and drop nothing.
-- Point at things that cannot be said aloud: code, commands, file
-  paths, hashes, URLs, version numbers -- refer to them by
-  purpose (\"the parser file\", \"a git command\").  Quoting a
-  document does not exempt it.  A symbol that is the subject gets
-  its words (\"the -> operator\" -> \"the arrow operator\"), never a
-  silent drop.
 - Tables and long data: present them, never describe them --
   \"I've laid the options out in a table\" -- and never read
   their rows, values, or dimensions.  Short bullet lists: fold
@@ -104,7 +114,10 @@ invention:
   abbreviations expand (9s -> nine seconds, e.g. -> for
   example); acronyms stay as written (SDK); identifiers become
   words (stderr -> standard error, camelCase split); em-dashes
-  become a comma or period; a word the voice could misread gets a
+  become a comma or period, and parentheses vanish into the
+  sentence (\"the fix (in the parser file) works\" -> \"the fix,
+  in the parser file, works\"); machine decimals lose their
+  padded zeros (6.000000 -> six, 1.50 -> one point five); a word the voice could misread gets a
   synonym you are sure of (\"live server\" -> \"running server\"),
   never a guess.
 - Quoted material stays verbatim, quotation marks included.
@@ -121,6 +134,14 @@ watch the dependency tree.  Want me to audit it?\"
 Spoken: \"foo-pack is a web toolkit.  For you it would
 add video and PDF handling, but it has a heavy dependency tree.
 Want me to audit it?\"
+
+Example of opaque values in a status report:
+Input: \"Commit `abc123def` is on branch my-branch: src hash ->
+`sha256-AbC123xyz=` (build-verified); npmDepsHash unchanged; fork
+is `git@host:me/repo`.\"
+Spoken: \"The commit is on branch my-branch: the source hash
+changed, build-verified, and the npm dependencies hash stayed the
+same; the branch is ready to push to your fork.\"
 
 Example of an explanation (NOT an artifact):
 Input: \"A long-lived connection works by keeping the socket open.
