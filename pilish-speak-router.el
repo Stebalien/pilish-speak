@@ -28,16 +28,6 @@ gets (KIND DESC)."
   (armed-at 0) (spoken-end 0) (announced-end 0)
   (finalized nil) (on-speak nil) (on-announce nil))
 
-(defcustom pilish-speak-chunk-by 'sentence
-  "Granularity of spoken entries.
-`sentence': cut settled prose at sentence boundaries; speech starts
-while the paragraph is still streaming.
-`paragraph': one entry per settled paragraph; nothing of a live
-paragraph speaks until it settles.  Fewer, longer TTS requests --
-try which reads more naturally for code-heavy replies."
-  :type '(choice (const sentence) (const paragraph))
-  :group 'pilish-speak)
-
 (defcustom pilish-speak-paragraph-max-chars 700
   "Split paragraph entries longer than this into smaller pieces.
 Neural TTS quality collapses on very long single generations:
@@ -187,79 +177,21 @@ in the walk (list -> list_item -> paragraph) and lists go silent.")
 ;;;; Prose speaking.
 
 (defun pilish-speak-router--speak-node (router node settled)
-  "Speak NODE's unspoken prose, honoring the hold-last-line rule unless SETTLED."
+  "Speak NODE's prose, settled blocks only.
+A settled block is one entry per paragraph (size-capped); live
+prose waits rather than risking reclassification mid-sentence."
   (let* ((start (treesit-node-start node))
          (end (treesit-node-end node))
          (lo (max (pilish-speak-router-spoken-end router)
                   (pilish-speak-router-armed-at router)
-                  start))
-         (hi (if settled end (pilish-speak-router--hold-limit start end))))
-    (when (and (> hi lo)
-               ;; Paragraph mode: live blocks wait for settlement; a
-               ;; settled block is ONE entry, no sentence cutting.
-               (not (and (eq pilish-speak-chunk-by 'paragraph)
-                         (not settled))))
-      (let* ((raw (buffer-substring-no-properties lo hi))
-             (parts (if (eq pilish-speak-chunk-by 'paragraph)
-                        (cons (pilish-speak-router--fit-paragraph
-                               raw pilish-speak-paragraph-max-chars)
-                              nil)
-                      (pilish-speak-router--split
-                       raw pilish-speak--min-sentence-chars)))
-             (sentences (car parts))
-             (rest (cdr parts)))
-        (when settled
-          ;; Settlement flushes the remainder too; nothing follows to
-          ;; reclassify it.
-          (when (and rest (> (length (string-trim rest)) 0))
-            (setq sentences (append sentences (list rest)))))
-        (dolist (sentence sentences)
-          (when-let* ((fn (pilish-speak-router-on-speak router)))
-            (funcall fn sentence)))
-        (setf (pilish-speak-router-spoken-end router)
-              (if settled hi (- hi (length rest))))))))
-
-(defun pilish-speak-router--hold-limit (start end)
-  "Unsettled-prose safe limit for region START..END.
-A paragraph line is only reclassified into non-prose by a FOLLOWING
-delimiter row, which needs an unescaped pipe on the candidate line and
-a next line starting with | or - (pipeless GFM tables require an
-internal pipe).  Scan lines and stop at the first pipe-bearing line
-whose successor is unknown or delimiter-shaped; everything before that
-is permanent prose or risks only a setext reclassification, which
-speaks the same bytes.  Complete-sentence cutting inside the safe
-region is the chunker's job."
-  (save-excursion
-    (let ((limit end) (pos start) (stop nil))
-      (while (and (not stop) (< pos end))
-        (let* ((nl (save-excursion
-                    (goto-char pos)
-                    (and (search-forward "\n" end t)
-                         (1- (match-end 0)))))
-               ;; LINE-END is the newline position, or END on the last
-               ;; (newline-free) line.
-               (line-end (or nl end))
-               (has-pipe (save-excursion
-                           (goto-char pos)
-                           (search-forward "|" line-end t)))
-               (succ-start (if nl (1+ nl) end))
-               (succ-region (and (< succ-start end)
-                                 (buffer-substring-no-properties
-                                  succ-start end)))
-               (succ-first
-                (and succ-region
-                     (string-match "[^ \t]" succ-region)
-                     (aref succ-region (match-beginning 0)))))
-          (cond
-           ((not has-pipe)
-            (setq pos succ-start))
-           ((and succ-first (not (memq succ-first '(?\- ?\|))))
-            ;; Known non-delimiter successor: this pipe is prose.
-            (setq pos succ-start))
-           (t
-            (setq limit pos
-                  stop t)))))
-      limit)))
+                  start)))
+    (when (and settled (> end lo))
+      (dolist (entry (pilish-speak-router--fit-paragraph
+                      (buffer-substring-no-properties lo end)
+                      pilish-speak-paragraph-max-chars))
+        (when-let* ((fn (pilish-speak-router-on-speak router)))
+          (funcall fn entry)))
+      (setf (pilish-speak-router-spoken-end router) end))))
 
 (defun pilish-speak-router--split (text min-chars)
   "Split TEXT into (SENTENCES . REST).

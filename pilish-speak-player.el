@@ -48,7 +48,7 @@ Qwen3-TTS CustomVoice speakers are baked into the checkpoint; the
 server rejects requests without a valid voice."
   :type 'string :group 'pilish-speak-player)
 
-(defcustom pilish-speak-tts-seed nil
+(defcustom pilish-speak-tts-seed 42
   "Fixed generation seed for the speech endpoint, or nil to vary.
 The endpoint honors the seed (verified: same seed, same bytes), so a
 fixed value makes prosody consistent across sentences."

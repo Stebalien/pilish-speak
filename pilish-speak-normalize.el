@@ -38,13 +38,13 @@
   "Whole-reply rewriting before TTS."
   :group 'pilish-speak)
 
-(defcustom pilish-speak-normalize-function nil
+(defcustom pilish-speak-normalize-function #'pilish-speak-normalize-llm
   "Function rewriting a whole reply for read-aloud, or nil for the router.
-When non-nil, assistant replies are spoken through this instead of
-the live sentence router: the complete reply text is rewritten and
-streamed back as prose.  Called as (TEXT ON-CHUNK ON-DONE
-&optional SESSION): ON-CHUNK receives rewritten prose pieces as
-they arrive, ON-DONE is called exactly once as (ON-DONE SUCCESSP);
+When non-nil (the default), assistant replies are spoken through this
+instead of the live sentence router: the complete reply text is
+rewritten and streamed back as prose.  Called as (TEXT ON-CHUNK
+ON-DONE &optional SESSION): ON-CHUNK receives rewritten prose pieces
+as they arrive, ON-DONE is called exactly once as (ON-DONE SUCCESSP);
 SUCCESSP nil means nothing streamed and the caller should speak the
 original.  `pilish-speak-normalize-llm' is the built-in streaming
 implementation."
@@ -86,6 +86,11 @@ Rules, in priority order:
 - Tables and long data: one brief reference (\"I've laid the
   options out in a table\"), never their columns, rows, or values.
   Short bullet lists: say them, joined into natural sentences.
+- Thinking and tool chatter: keep a phrase or two of what the
+  author is looking into, so the listener knows what is happening,
+  but drop the mechanical filler (directory listings, running a
+  familiar command, reading a file already named) unless the
+  finding itself matters.
 - Expand units and abbreviations: 9s -> nine seconds, 3GB -> three
   gigabytes, e.g. -> for example.  An identifier that is the
   subject gets said as a human would: stderr -> standard error,

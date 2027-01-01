@@ -355,13 +355,12 @@ config):
 | pilish-speak-provider-url | http://localhost:8000/v1 | OpenAI-compatible server root; audio/speech and chat/completions derived |
 | pilish-speak-tts-model | "qwen3-tts" | model id |
 | pilish-speak-voice | "ryan" | baked-in speaker |
-| pilish-speak-tts-seed | nil | fixed seed => steady prosody |
+| pilish-speak-tts-seed | 42 | fixed seed => steady prosody |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-player-program | "mpv" | player binary; unwrapped builds keep it off D-Bus (see docstring) |
-| pilish-speak-chunk-by | sentence | chunk granularity (sentence or paragraph) |
 | pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
 (internal: sentence cuts shorter than 4 chars are extended; not a knob)
-| pilish-speak-normalize-function | nil | whole-reply rewriter (mode switch, DESIGN.org 6.4), e.g. `pilish-speak-normalize-ll' |
+| pilish-speak-normalize-function | pilish-speak-normalize-llm | whole-reply rewriter (mode switch, DESIGN.org 6.4); nil selects the router |
 | pilish-speak-normalize-model | "qwen3_8-flash-next" | rewriter chat model |
 | pilish-speak-normalize-timeout | 120 | seconds; original is spoken on timeout |
 

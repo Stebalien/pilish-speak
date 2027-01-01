@@ -51,7 +51,7 @@ by default.  A fixed ~seed~ tames it; gufo honors the seed (verified
 byte-identical output):
 
 #+begin_src elisp
-(setq pilish-speak-tts-seed 42)         ; steady prosody across sentences
+(setq pilish-speak-tts-seed 42)         ; default: steady prosody
 ;; Speaking rate: the endpoint rejects speed != 1.0, so mpv stretches
 ;; locally (pitch preserved):
 ;; (setq pilish-speak-playback-speed 1.35)
@@ -59,13 +59,12 @@ byte-identical output):
 
 ** Chunk size
 
-Router mode only: sentences keep latency low but cut prosodic
-context; paragraph mode speaks each settled markdown block as one
-generation (a short delay before each block starts, in exchange for
-more natural delivery).  Rewriting mode always chunks at paragraphs.
+Speech is chunked by paragraph: a bullet list or prose block is one
+TTS generation, so the voice keeps one prosodic arc per chunk instead
+of restarting per sentence.  The price is a short wait while each
+settled block is spoken as a whole.
 
 #+begin_src elisp
-(setq pilish-speak-chunk-by 'paragraph)
 ;; Neural TTS degrades on very long generations (repetition loops,
 ;; unstable prosody).  Paragraphs over this many characters are cut at
 ;; sentence boundaries -- in router mode repacked, in rewriting mode
@@ -73,7 +72,7 @@ more natural delivery).  Rewriting mode always chunks at paragraphs.
 (setq pilish-speak-paragraph-max-chars 700)
 #+end_src
 
-** Rewriting mode (recommended)
+** Rewriting mode (default)
 
 With a rewriter configured, the whole reply goes to a chat model first
 (same server as the TTS endpoint) and comes back as text meant to be
@@ -103,11 +102,11 @@ If the rewrite fails outright, the original text is spoken instead
 (with fenced code replaced by a spoken reference): rewriting can delay
 or degrade speech, never silence it.  Any function matching
 ~(TEXT ON-CHUNK ON-DONE &optional SESSION)~ can be used instead.
-Setting ~pilish-speak-normalize-function~ to nil (the default) selects
-the live sentence router instead: speech begins mid-reply as sentences
-settle, but markdown is spoken as written and the voice re-starts per
-sentence.  Pick one; the router is not used for speech when a rewriter
-is set.
+Setting ~pilish-speak-normalize-function~ to nil selects the live
+markdown router instead: speech begins mid-reply as paragraph blocks
+settle, but the reply is spoken as written -- code, paths, and tables
+get announced, and every TTS call re-starts the voice.  Pick one; the
+router is not used for speech when a rewriter is set.
 
 ~M-x pilish-speak-stop~ kills whatever is queued and playing.
 

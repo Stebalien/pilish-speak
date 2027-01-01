@@ -54,6 +54,8 @@
           #'pilish-speak-tests--fake-player)
          (pilish-speak-player-stop-function #'ignore)
          (pilish-speak-player-prepare-function #'ignore)
+         ;; Router path by default; rewriting tests shadow this.
+         (pilish-speak-normalize-function nil)
          (pilish-speak--active-routers nil)
          (pilish-speak--dirty nil)
          (pilish-speak--flush-timer nil)
@@ -783,15 +785,16 @@ are ignored -- a rewrite must survive server noise."
 (ert-deftest pilish-speak-rewrite-mode-streams-whole-reply ()
   "With a rewriter configured, the router stays silent during
 streaming and the finished reply is spoken in rewrite chunks."
-  (let ((pilish-speak-normalize-function
-         (lambda (text on-chunk on-done &optional _session)
-           (should (string-search "```" text))
-           (funcall on-chunk "I wrote some code ")
-           (funcall on-chunk "for you.\n\nSecond paragraph.")
-           (funcall on-done t)))
-        (proc (pilish-speak-tests--proc "ps-rw")))
+  (let ((proc (pilish-speak-tests--proc "ps-rw")))
     (unwind-protect
         (pilish-speak-tests--with-pipeline
+          ;; Inside the macro: its hermetic nil must not shadow this.
+          (let ((pilish-speak-normalize-function
+                 (lambda (text on-chunk on-done &optional _session)
+                   (should (string-search "```" text))
+                   (funcall on-chunk "I wrote some code ")
+                   (funcall on-chunk "for you.\n\nSecond paragraph.")
+                   (funcall on-done t))))
           (pilish-speak-tests--partial proc "Live sentence.\n")
           (should-not pilish-speak-queue)
           (pilish-speak-tests--message-end
@@ -799,41 +802,41 @@ streaming and the finished reply is spoken in rewrite chunks."
           (let ((heard (pilish-speak-tests--heard)))
             (should (string-search "I wrote some code for you." heard))
             (should (string-search "Second paragraph." heard))
-            (should-not (string-search "secret" heard))))
+            (should-not (string-search "secret" heard)))))
       (delete-process proc))))
 
 (ert-deftest pilish-speak-rewrite-failure-speaks-original-not-code ()
   "ON-DONE nil means nothing streamed: speak the original with
 fenced code replaced by a reference.  Rewriting may delay or
 degrade speech, never remove it -- and never spellread code."
-  (let ((pilish-speak-normalize-function
-         (lambda (_text _on-chunk on-done &optional _session)
-           (funcall on-done nil)))
-        (proc (pilish-speak-tests--proc "ps-rwfail")))
+  (let ((proc (pilish-speak-tests--proc "ps-rwfail")))
     (unwind-protect
         (pilish-speak-tests--with-pipeline
+          (let ((pilish-speak-normalize-function
+                 (lambda (_text _on-chunk on-done &optional _session)
+                   (funcall on-done nil))))
           (pilish-speak-tests--message-end
            proc "Lead.\n\n```rust\nfn secret() {}\n```\n\nTail.")
           (let ((heard (pilish-speak-tests--heard)))
             (should (string-search "Lead." heard))
             (should (string-search "Code is below." heard))
             (should (string-search "Tail." heard))
-            (should-not (string-search "secret" heard))))
+            (should-not (string-search "secret" heard)))))
       (delete-process proc))))
 
 (ert-deftest pilish-speak-rewrite-empty-success-is-silent ()
   "A successful rewrite that produced nothing speaks nothing (an
 empty reply is a legitimate empty rewrite)."
-  (let ((pilish-speak-normalize-function
-         (lambda (_text _on-chunk on-done &optional _session)
-           (funcall on-done t)))
-        (proc (pilish-speak-tests--proc "ps-rwempty")))
+  (let ((proc (pilish-speak-tests--proc "ps-rwempty")))
     (unwind-protect
         (pilish-speak-tests--with-pipeline
-          (pilish-speak-tests--message-end proc "ok")
-          ;; mapconcat returns "" for silence -- a truthy string.
-          (should (string= "" (pilish-speak-tests--heard)))
-          (should-not pilish-speak-queue))
+          (let ((pilish-speak-normalize-function
+                 (lambda (_text _on-chunk on-done &optional _session)
+                   (funcall on-done t))))
+            (pilish-speak-tests--message-end proc "ok")
+            ;; mapconcat returns "" for silence -- a truthy string.
+            (should (string= "" (pilish-speak-tests--heard)))
+            (should-not pilish-speak-queue)))
       (delete-process proc))))
 
 (provide 'pilish-speak-tests)
