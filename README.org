@@ -1,10 +1,11 @@
 #+title: pilish-speak — spoken replies for Pi in Emacs
 
 Minor mode that speaks Pi's assistant replies (via [[https://github.com/adamnelson/pilish][pilish]]) out loud with a
-persistent speak / don't-speak toggle. Tables and code are never read verbatim;
-tables get a spoken reference plus an optional one-sentence summary from a
-small local model. All audio inference stays on a local OpenAI-compatible
-server.
+persistent speak / don't-speak toggle.  By default each reply is first
+rewritten by a local chat model into text meant to be said: code, paths, and
+commands are named rather than read, tables get a one-line mention, and the
+voice keeps one prosodic arc per paragraph. All inference stays on a local
+OpenAI-compatible server.
 
 *Design:* see [[file:DESIGN.org]] — complete, evidence-backed (live RPC-event
 probes against pilish; probe fixture in ~test/fixtures/~).
@@ -43,12 +44,12 @@ speech immediately).
 ** Delivery style
 
 Audio plays through one mpv process per reply — a single continuous
-stream, silence-padded between sentences — so there is no device start /
-stop per sentence and no clipping at entry boundaries.
+stream, silence-padded between chunks — so there is no device start /
+stop per chunk and no clipping at entry boundaries.
 
-Every sentence is a separate generation, so prosody varies per sentence
-by default.  A fixed ~seed~ tames it; gufo honors the seed (verified
-byte-identical output):
+Every chunk is a separate generation, so prosody varies between chunks
+by default.  A fixed ~seed~ tames it; the endpoint honors the seed
+(verified byte-identical output):
 
 #+begin_src elisp
 (setq pilish-speak-tts-seed 42)         ; default: steady prosody

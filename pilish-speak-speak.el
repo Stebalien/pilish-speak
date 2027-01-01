@@ -77,28 +77,17 @@ backend without prefetch support stays `ignore'.")
                  (list (list :id pilish-speak--next-id
                              :session session :text text))))
     ;; Prefetch only what plays NEXT (pump covers playback transitions;
-    ;; this covers a sentence arriving behind a playing entry).  A
-    ;; blind prefetch of every enqueue discards the in-flight prefetch
-    ;; of the sentence that plays next -- aborting server requests and
+    ;; this covers an entry arriving behind a playing one).  A blind
+    ;; prefetch of every enqueue discards the in-flight prefetch of
+    ;; the entry that plays next -- aborting server requests and
     ;; cold-fetching everything.
     (when (and pilish-speak--playing (null (cdr pilish-speak-queue)))
       (funcall pilish-speak-player-prepare-function text))
     (pilish-speak--pump)))
 
-(defun pilish-speak--enqueue-raw (session sentence)
-  "Clean SENTENCE for SESSION and enqueue."
-  (pilish-speak--enqueue session (pilish-speak-clean sentence)))
-
-(defun pilish-speak-slot-fill (id text)
-  "Replace unplayed queue entry ID's text with TEXT.
-Returns non-nil if the slot was still pending (a late replacement that
-was dropped otherwise)."
-  (catch 'found
-    (dolist (entry pilish-speak-queue)
-      (when (eq (plist-get entry :id) id)
-        (plist-put entry :text text)
-        (throw 'found t)))
-    nil))
+(defun pilish-speak--enqueue-raw (session text)
+  "Clean TEXT for SESSION and enqueue."
+  (pilish-speak--enqueue session (pilish-speak-clean text)))
 
 (defun pilish-speak-clear (&optional session)
   "Drop queued SESSION entries (all if nil); stop playback if affected."

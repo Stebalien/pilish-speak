@@ -164,9 +164,12 @@
                              "A table: Fruit, Color, with 1 row."))))
       (delete-process proc))))
 
-(ert-deftest pilish-speak-hold-until-successor-known ()
+(ert-deftest pilish-speak-settled-prose-speaks-next-to-forming-table ()
   (skip-unless (pilish-speak-tests--grammar-p))
-  ;; "Hello there." must speak while the pipe line is still forming.
+  ;; The paragraph is closed by the forming table row, so it settles
+  ;; and speaks; the table's own bytes wait for message_end. (The
+  ;; former hold-last-line rule guarded per-sentence streaming; a
+  ;; settled block speaks whole.)
   (let ((proc (pilish-speak-tests--proc "ps-hold")))
     (unwind-protect
         (pilish-speak-tests--with-pipeline
@@ -318,34 +321,32 @@ container), so entire bullet lists went silent."
 
 ;;;; Queue / slots.
 
-(ert-deftest pilish-speak-slot-fill-and-tagged-clear ()
-  (let ((pilish-speak-player-start-function #'ignore) ; block the pump
+(ert-deftest pilish-speak-clear-is-session-tagged ()
+  "Clearing one session spares another's speech; a playing entry is
+freed without waiting on the player callback, which a killed process
+may never deliver."
+  (let ((pilish-speak-player-start-function #'ignore) ; never completes
         (pilish-speak-player-stop-function #'ignore)
         (pilish-speak-player-prepare-function #'ignore)
         (pilish-speak--active-routers nil)
         (pilish-speak--playing nil)
         (pilish-speak-queue nil)
         (pilish-speak--next-id 0))
-    (pilish-speak--enqueue "A" "keep me")
-    (let ((id (1+ pilish-speak--next-id))) ; last enqueued id
-      (pilish-speak--enqueue "B" "doomed")
-      (should (pilish-speak-slot-fill id "replaced"))
-      (should (equal (list "replaced")
-                     (mapcar (lambda (e) (plist-get e :text))
-                             pilish-speak-queue)))
-      ;; The slot keeps the announcing session's tag: clearing A frees
-      ;; the slot and lets B's queued speech play (a playing A entry is
-      ;; stopped and forgotten without waiting on its callback).
-      (pilish-speak-clear "A")
-      (should (equal "replaced"
-                     (plist-get pilish-speak--playing :text)))
-      (should-not pilish-speak-queue)
-      ;; A playing entry can no longer be slot-filled.
-      (should-not (pilish-speak-slot-fill id "mid"))
-      (pilish-speak-clear "B")
-      (should-not pilish-speak-queue)
-      (should-not pilish-speak--playing)
-      (should-not (pilish-speak-slot-fill id "too late")))))
+    (pilish-speak--enqueue "A" "first")
+    (pilish-speak--enqueue "B" "spared")
+    (should (equal "first" (plist-get pilish-speak--playing :text)))
+    ;; Clearing B drops only B's queued entry; A keeps playing.
+    (pilish-speak-clear "B")
+    (should-not pilish-speak-queue)
+    (should (equal "first" (plist-get pilish-speak--playing :text)))
+    ;; Clearing A forgets the playing entry at once and the pump lets
+    ;; B's queued speech proceed.
+    (pilish-speak--enqueue "B" "next")
+    (pilish-speak-clear "A")
+    (should (equal "next" (plist-get pilish-speak--playing :text)))
+    (should-not pilish-speak-queue)
+    (pilish-speak-clear "B")
+    (should-not pilish-speak--playing)))
 
 ;;;; Fuzz invariant: content identical across delta splits; forbidden
 ;;;; substrings never spoken at ANY split (review #15).

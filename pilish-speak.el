@@ -16,9 +16,11 @@
 
 ;; Global minor mode that speaks the replies of Pi sessions running inside
 ;; Emacs via pilish.  Observes the RPC event stream (observe-only; never
-;; consumes), routes markdown through `pilish-speak-router', and plays
-;; sentences through `pilish-speak-player'.  See DESIGN.org for the rules
-;; and their evidence.
+;; consumes).  By default each reply is rewritten for the ear
+;; (`pilish-speak-normalize-function') and spoken in paragraph chunks;
+;; with a nil rewriter, markdown streams through `pilish-speak-router'.
+;; Playback is `pilish-speak-player'.  See DESIGN.org for the rules and
+;; their evidence.
 
 ;;; Code:
 
@@ -221,7 +223,7 @@ overrides it."
 
 ;;;###autoload
 (defun pilish-speak-stop ()
-  "Silence immediately: kill playback and drop every queued sentence."
+  "Silence immediately: kill playback and drop everything queued."
   (interactive)
   (pilish-speak-clear))
 
@@ -235,7 +237,7 @@ overrides it."
         (pcase (plist-get event :type)
           ("message_update"
            ;; Rewriting mode owns the whole reply at message_end; a
-           ;; live router would speak sentences the rewriter then
+           ;; a live router would speak blocks the rewriter then
            ;; speaks again.
            (when-let* ((ame (and (null pilish-speak-normalize-function)
                                  (plist-get event :assistantMessageEvent))))

@@ -74,12 +74,19 @@ Rules, in priority order:
 - Never read code, commands, file paths, hashes, URLs, or version
   numbers aloud.  Refer to them the way a person would (\"the
   parser file\", \"a git command\", \"the patch below\") and say
-  what they are for, not what they contain.  This outranks
-  everything below.
+  what they are for, not what they contain.  Quoting or reviewing a
+  document does not exempt it: \"the README lists a make target for
+  the server\", not the target's name.  This outranks everything
+  below.
 - Speak as the author, in the first person: \"I fixed the parser\",
   \"my hand-eval missed a paren\".  A sentence that describes a
   thing rather than the author's action stays impersonal; never
   insert \"I\" there.
+- Say what the author is actually doing: a reply that reads,
+  checks, or summarizes something says so (\"I'm reading the README
+  about the setup\").  Text being quoted or reviewed is not the
+  author's action or voice; do not perform it as theirs, and
+  summarize reviewed text instead of reciting it.
 - Keep the reply's order and substance.  Prose may be reworded for
   the ear, but facts, hedges, and emphasis must survive.  Never
   invent.
