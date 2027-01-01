@@ -603,12 +603,18 @@ wait for one (regression: wedged slot silenced all later speech)."
   "Adoption race: a FETCH that exited before its sentinel attached
 must still complete DONE (inline status check); without it the entry
 would hang the pump.  BUF is released, never orphaned."
-  (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
-             (lambda () (list (executable-find "cat") "-"))))
-    (let ((done-val 'unset)
-          (pilish-speak-player--stream nil)
-          (pilish-speak-player--fetch nil)
-          (buf (generate-new-buffer " *t-dead-fetch*")))
+  (let ((sink (start-process "t-sink" nil "sleep" "30"))
+        (done-val 'unset)
+        (pilish-speak-player--burst nil)
+        (pilish-speak-player--fifo nil)
+        (pilish-speak-player--fetch nil)
+        (pilish-speak-player--close-timer nil)
+        (pilish-speak-player--load-timer nil)
+        (buf (generate-new-buffer " *t-dead-fetch*")))
+    (cl-letf (((symbol-function 'pilish-speak-player--ensure-burst)
+               (lambda ()
+                 (setq pilish-speak-player--burst sink)
+                 sink)))
       (unwind-protect
           (progn
             (with-current-buffer buf (insert "RIFF\0\0\0\0WAVEfmt "))
@@ -627,36 +633,38 @@ would hang the pump.  BUF is released, never orphaned."
         (when pilish-speak-player--close-timer
           (cancel-timer pilish-speak-player--close-timer)
           (setq pilish-speak-player--close-timer nil))
-        (when (buffer-live-p buf) (kill-buffer buf))))))
+        (when (buffer-live-p buf) (kill-buffer buf))
+        (when (process-live-p sink) (delete-process sink))))))
 
-(ert-deftest pilish-speak-mpv-args-seek-past-start-pad ()
-  "The player must launch with the seek that makes the start pad
-inaudible: --start at the pad boundary, forward-seekable allowed
-(a pipe is not seekable on its own)."
-  (let* ((argv (pilish-speak-player--mpv-command))
-         (start (cl-loop for a in argv
-                         when (string-prefix-p "--start=" a)
-                         return (string-to-number (substring a 8)))))
-    (should start)
-    (should (= start (/ (float pilish-speak-player--start-pad-ms) 1000.0)))
-    (should (member "--force-seekable=yes" argv))))
+(ert-deftest pilish-speak-mpv-args-resident-idle ()
+  "The resident player launches idle, seekable, and IPC-addressable;
+the old --start launch seek is gone (the seek is issued over IPC
+once the burst file is loaded)."
+  (let ((argv (pilish-speak-player--mpv-command)))
+    (should (member "--idle=yes" argv))
+    (should (member "--force-seekable=yes" argv))
+    (should (cl-loop for a in argv
+                     thereis (string-prefix-p "--input-ipc-server=" a)))
+    (should-not (cl-loop for a in argv
+                         thereis (string-prefix-p "--start=" a)))))
 
-(ert-deftest pilish-speak-stream-blocks-dbus ()
+(ert-deftest pilish-speak-player-blocks-dbus ()
   "The player process must never reach the session bus: an injected
 MPRIS module that --no-config cannot veto would otherwise register
 the TTS stream as a media source."
   (skip-unless (executable-find "sh"))
   (let ((envfile (make-temp-file "ps-dbus"))
-        (pilish-speak-player--stream nil)
-        (pilish-speak-player--fetch nil))
+        (pilish-speak-player--mpv nil)
+        (pilish-speak-player--mpv-stderr nil)
+        (pilish-speak-player--mpv-quit-timer nil))
     (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
                (lambda ()
                  (list (executable-find "sh") "-c"
-                       (format "printf %%s \"$DBUS_SESSION_BUS_ADDRESS\" > %s"
-                               envfile)))))
+                       (format "printf %%s \"$DBUS_SESSION_BUS_ADDRESS\" > %s & sleep 2"
+                               (shell-quote-argument envfile))))))
       (unwind-protect
           (progn
-            (pilish-speak-player--ensure-stream)
+            (should (pilish-speak-player--ensure-mpv))
             (let ((deadline (+ (float-time) 5))
                   (seen nil))
               (while (and (not seen) (< (float-time) deadline))
@@ -669,43 +677,76 @@ the TTS stream as a media source."
                       (setq seen (buffer-string)))))
                 (unless seen (accept-process-output nil 0.02)))
               (should (equal "/dev/null" seen))))
-        (pilish-speak-player-stop)
-        (when pilish-speak-player--close-timer
-          (cancel-timer pilish-speak-player--close-timer)
-          (setq pilish-speak-player--close-timer nil))
+        (when (and pilish-speak-player--mpv
+                   (process-live-p pilish-speak-player--mpv))
+          (delete-process pilish-speak-player--mpv))
+        (setq pilish-speak-player--mpv nil)
+        (when (and pilish-speak-player--mpv-stderr
+                   (buffer-live-p pilish-speak-player--mpv-stderr))
+          (kill-buffer pilish-speak-player--mpv-stderr))
         (delete-file envfile)))))
 
-(ert-deftest pilish-speak-stream-pads-and-reuses-process ()
-  "One stream serves both entries: header once, start-pad + lead +
-gap silence in the exact sizes, no second player process.  The
-start pad feeds libavformat's detection window (the player seeks
-past it); lead and gap stop words from clipping."
-  (skip-unless (executable-find "sh"))
-  (let* ((out (make-temp-file "ps-stream"))
+(ert-deftest pilish-speak-burst-pads-and-reuses-writer ()
+  "One burst serves both entries: header once, start-pad + lead +
+gap + tail silence in the exact sizes, one writer for both.  The
+start pad feeds libavformat's detection window (the IPC seek skips
+it); lead and gap stop words from clipping.  A `cat' of the burst
+FIFO replaces mpv; opening the FIFO is a rendezvous, so reader and
+writer need no coordination."
+  (skip-unless (and (executable-find "sh") (executable-find "mkfifo")))
+  (let* ((out (make-temp-file "ps-burst"))
          (done-count 0)
-         (pilish-speak-player--stream nil)
+         (fake-mpv nil)
+         (reader nil)
+         (pilish-speak-player--burst-count 0)
+         (pilish-speak-player--burst nil)
+         (pilish-speak-player--fifo nil)
+         (pilish-speak-player--burst-first t)
+         (pilish-speak-player--burst-bytes 0)
          (pilish-speak-player--fetch nil)
-         (pilish-speak-player--stream-first nil))
-    (cl-letf (((symbol-function 'pilish-speak-player--mpv-command)
+         (pilish-speak-player--mpv nil)
+         (pilish-speak-player--close-timer nil)
+         (pilish-speak-player--load-timer nil))
+    (cl-letf (((symbol-function 'pilish-speak-player--ensure-mpv)
                (lambda ()
-                 (list (executable-find "sh") "-c"
-                       (format "cat > %s" out)))))
+                 (or (and fake-mpv (process-live-p fake-mpv) fake-mpv)
+                     (setq fake-mpv (start-process "fake-mpv" nil
+                                                   "sleep" "60")))))
+              ((symbol-function 'pilish-speak-player--await-burst)
+               (lambda (_writer) nil)))
       (unwind-protect
-          (progn
+          (let* ((fifo-path (expand-file-name
+                             (format "pilish-speak-%d-1.pcm"
+                                     (emacs-pid))
+                             temporary-file-directory))
+                 ;; Drain the FIFO the way mpv would, from the very
+                 ;; first byte: a writer outrunning its reader blocks,
+                 ;; so the reader must be waiting when the burst
+                 ;; starts.  It spins until ensure-burst mkfifo's.
+                 (r (start-process
+                     "fifo-reader" nil "sh" "-c"
+                     (format "while [ ! -p %s ]; do :; done; cat %s > %s"
+                             (shell-quote-argument fifo-path)
+                             (shell-quote-argument fifo-path)
+                             (shell-quote-argument out)))))
+            (setq reader r)
             (let ((b1 (generate-new-buffer " *t-e1*"))
                   (b2 (generate-new-buffer " *t-e2*")))
-              (with-current-buffer b1 (insert "AAAA"))
-              (with-current-buffer b2 (insert "BBBB"))
-              (pilish-speak-player--write-entry
-               b1 nil (lambda (&optional _e) (setq done-count (1+ done-count))))
-              (pilish-speak-player--write-entry
-               b2 nil (lambda (&optional _e) (setq done-count (1+ done-count)))))
-            (should (= done-count 2))
-            (pilish-speak-player--close-stream)
+            (with-current-buffer b1 (insert "AAAA"))
+            (with-current-buffer b2 (insert "BBBB"))
+            ;; Writes queue into the writer's stdin even though the
+            ;; FIFO has no reader yet; DONE means "accepted".
+            (pilish-speak-player--write-entry
+             b1 nil (lambda (&optional _e) (setq done-count (1+ done-count))))
+            (pilish-speak-player--write-entry
+             b2 nil (lambda (&optional _e) (setq done-count (1+ done-count))))
+            (should (= 2 done-count))
+            (pilish-speak-player--end-burst)
             (let ((deadline (+ (float-time) 5)))
-              (while (and pilish-speak-player--stream
+              (while (and (process-live-p reader)
                           (< (float-time) deadline))
-                (accept-process-output nil 0.05)))
+                (accept-process-output reader 0.05)))
+            (should-not (process-live-p reader))
             (let* ((bytes (with-temp-buffer
                             (set-buffer-multibyte nil)
                             (insert-file-contents-literally out)
@@ -715,28 +756,41 @@ past it); lead and gap stop words from clipping."
                    (gap (* 48 pilish-speak-player--gap-silence-ms))
                    (tail (* 48 pilish-speak-player--tail-silence-ms)))
               (should (equal "RIFF" (substring bytes 0 4)))
-              ;; Exactly one header: the same process served both.
+              ;; Exactly one header: one burst served both entries.
               (should-not (string-search "RIFF" bytes 1))
               ;; Start pad then lead are silent, then entry one at its
               ;; exact offset -- the seek boundary is pad-end.
               (should (equal (make-string (+ start-pad lead) 0)
-                             (substring bytes 44 (+ 44 start-pad lead))))
+                             (substring bytes 44
+                                        (+ 44 start-pad lead))))
               (should (equal "AAAA" (substring bytes (+ 44 start-pad lead)
                                                (+ 44 start-pad lead 4))))
               (should (equal (make-string gap 0)
                              (substring bytes (+ 44 start-pad lead 4)
                                         (+ 44 start-pad lead 4 gap))))
-              (should (equal "BBBB" (substring bytes (+ 44 start-pad lead 4 gap)
-                                               (+ 44 start-pad lead 4 gap 4))))
-              ;; Close appended the trailing drain pad, nothing else.
+              (should (equal "BBBB"
+                             (substring bytes (+ 44 start-pad lead 4 gap)
+                                        (+ 44 start-pad lead 4 gap 4))))
+              ;; The close appended the trailing drain pad, nothing
+              ;; else: EOF is ordered after every accepted byte.
               (should (equal (+ 44 start-pad lead 4 gap 4 tail)
-                             (length bytes)))))
-        (pilish-speak-player-stop)
+                             (length bytes))))))
+        (when (and reader (process-live-p reader))
+          (delete-process reader))
+        (when (and fake-mpv (process-live-p fake-mpv))
+          (delete-process fake-mpv))
         (when pilish-speak-player--close-timer
           (cancel-timer pilish-speak-player--close-timer)
           (setq pilish-speak-player--close-timer nil))
-        (delete-file out)))))
-
+        (when pilish-speak-player--load-timer
+          (cancel-timer pilish-speak-player--load-timer)
+          (setq pilish-speak-player--load-timer nil))
+        (when pilish-speak-player--burst
+          (delete-process pilish-speak-player--burst))
+        (when (and pilish-speak-player--fifo
+                   (file-exists-p pilish-speak-player--fifo))
+          (delete-file pilish-speak-player--fifo))
+        (when (file-exists-p out) (delete-file out))))))
 
 ;; ---- paragraph size guard
 

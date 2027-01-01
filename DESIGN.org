@@ -264,68 +264,85 @@ spoken in the assistant's voice.
   real error sat in a process filter).  A slot that never frees is now
   a loud bug, not a recovered one.
 
-** 6.2 Player backend  [done, revised] (rev#13: one continuous stream)
+** 6.2 Player backend  [done, revised] (rev#16: resident mpv + FIFO + IPC)
 
 - Never ~sh -c "curl ... | mpv -"~: ~delete-process~ would signal the shell
   and orphan a playing mpv/curl, breaking both silence and failure detection.
-- Flow: async curl (binary, pipe) streams ~pcm~ into a SHARED stdin of one
-  ~(mpv --no-config --no-terminal --log-file=/dev/stderr
-  --force-seekable=yes --start=6.0 -)~ per burst.  The stream carries a
-  self-written 44-byte WAV header (24 kHz mono 16-bit, sizes 0xFFFFFFFF),
-  then a 6s SILENCE START PAD, then entries appended with silence pads:
-  lead 1s, inter-entry gap 300ms, trailing 500ms appended only on
-  graceful close (~stop~ or the playhead timer).
+- One RESIDENT mpv: ~(mpv --no-config --no-terminal --idle=yes
+  --force-seekable=yes --input-ipc-server=SOCK --log-file=/dev/stderr)~.
+  An idle mpv holds no audio device (measured: zero PipeWire
+  Stream/Output/Audio nodes while idle), so residency costs nothing, and
+  it quits after ~pilish-speak-mpv-idle-quit~ (30s) of no bursts.
+  Spawn latency of the next burst is thereby hidden, and mpv stays
+  addressable between and during playback.
+- Burst conduit: a per-burst FIFO (~mkfifo~ in
+  ~temporary-file-directory~) fed by a ~cat~ writer EXECed via
+  ~make-process~ (~delete-process~ kills cat itself, no shell to orphan
+  it).  Opening the FIFO write end blocks until mpv opens the read end:
+  writer and reader rendezvous with no timing logic.
+  Bytes written first queue in Emacs process buffers as usual.
+  (fd:// was rejected: mpv takes stdin only at spawn; there is no way to
+  hand an idle mpv a new byte source.  A named pipe is a byte source
+  with a path, and ~loadfile~ is the handoff.)
+- Flow: burst opens → cat writer → IPC ~loadfile FIFO~ → after
+  ~file-loaded~, IPC ~set_property playback-time START-PAD~ → entries
+  appended with silence: lead 1s, inter-entry gap 300ms, trailing 500ms
+  at close.  The burst FIFO carries a self-written 44-byte WAV header
+  (24 kHz mono 16-bit, sizes 0xFFFFFFFF) then a 6s SILENCE START PAD.
 - The start pad exists because libavformat detection BLOCKS reading its
-  ~analyzeduration~ window (5s of audio) from the front of the stream:
-  a short entry on a kept-open pipe (a two-second announcement) never
-  fills it, and mpv waits for EOF — measured, 45s of silence before
-  "I'm back." played.  The pad feeds detection the moment it is
-  buffered, and ~--start~ (with ~--force-seekable~; a pipe is not
-  seekable) skips it: mpv parks at the boundary and plays audio the
-  instant its bytes arrive.  Raw ~s16le~ demuxing was tested and
-  rejected: its forced seek hangs, and underruns never resume.
-- Close at the PLAYHEAD, not an idle timeout: PCM is exactly 48000 B/s,
-  so bytes written minus elapsed time is what the stream still owes.
-  When it owes nothing plus a 1.5s margin, close gracefully (trailing
-  silence + EOF): the device is released ~2s after the last word, an
-  underrun never happens, and no entry waits on a fixed timer.  A stalled
-  fetch past the playhead closes too — mpv does not reliably resume after
-  an underrun, and the pump's error recovery handles the failed entry.
-  The old fixed 45s idle timer was wrong in both directions: it stranded
-  short entries and held the device through long ones.
-- The pads are the point: a fresh stream clips its first words while the
-  output device spins up, and killing a process clips its last words as
-  the buffer is dropped — per-sentence mpv instances did both, every
-  sentence.  Kill = ~delete-process~ on mpv → silence ≤100ms.
-  Cancel mid-fetch = kill the fetch process.
-- DONE fires when an entry's bytes are WRITTEN, not played; playback runs
-  ahead of the pump.  No mixing — every entry is appended, in order — and
-  a written entry is never retracted, so retraction risk is unchanged.
-- ~--no-terminal~ is mandatory (stdin carries audio, not keystrokes) but
-  silences mpv's log entirely; ~--log-file=/dev/stderr~ reopens the very
-  pipe the stderr buffer reads.
+  ~analyzeduration~ window (~5s of audio) before committing: a short entry
+  never fills it and mpv waits — measured, 45s of silence before an
+  announcement played.  The pad feeds detection the moment it is
+  buffered; the IPC seek skips it.  The seek parks AT the pad boundary,
+  so the 1s lead is the device spin-up allowance (400ms clipped first
+  words on a cold start).
+- Burst end = EOF, honestly: ~end-burst~ appends the trailing silence
+  then ~process-send-eof~; cat forwards every queued byte, closes the
+  FIFO, and exits.  mpv plays everything it received even at EOF
+  (measured) and returns to idle, releasing the device ~0.5s after the
+  last word.  A 10s stuck-cat fallback kills the writer.
+  ~delete-process~ on the writer would DROP queued audio — used only for
+  ~stop~ (barge-in silence), where dropping is the point.
+  The byte clock (48000 B/s) only SCHEDULES ~end-burst~ when the stream
+  owes nothing; correctness no longer depends on it.  (Earlier designs
+  that DID depend on it — kill-at-playhead, fixed idle timers — clipped
+  endings or stranded the device; rev#16 removed both.)
+- Kill = IPC ~stop~ + kill writer/fetch → silence ≤100ms; mpv itself
+  stays resident.  DONE fires when bytes are WRITTEN, not played;
+  playback runs ahead of the pump.  No mixing; a written entry is never
+  retracted.
+- ~--no-terminal~ is mandatory (keeps the terminal unusable otherwise)
+  but silences mpv's log; ~--log-file=/dev/stderr~ routes it to a
+  captured buffer.  ~pilish-speak-player-debug~ echoes lifecycle events
+  (spawn, loadfile, seek, burst end) to the echo area.
 - Adoption (prefetched entry plays): a finished fetch writes from its
-  buffer; an in-flight one is followed byte-wise, then completed from the
-  buffer at its sentinel.  A fetch that died BEFORE adoption completes
-  DONE inline — a dead process never fires a sentinel, and a DONE that
-  never fires wedges the serial pump (observed: 60s of silence, six
-  entries queued behind a fetch that had already exited).
+  buffer; an in-flight one is followed byte-wise, then completed from
+  the buffer at its sentinel.  A fetch that died BEFORE adoption
+  completes DONE inline — a dead process never fires a sentinel, and a
+  DONE that never fires wedges the serial pump (observed: 60s of
+  silence, six entries queued behind a fetch that had already exited).
 - Format measurements (qwen3-tts-base, 365-char sentence):
   | request                       | TTFB | streams?                    |
   | wav + stream_format=audio     | 9.5s | no (generated, then sent)   |
   | pcm + stream_format=audio     | 0.3s | yes                         |
   | pcm + stream_format=sse       | 0.0s | yes (base64 framing, extra) |
-  ~--really-quiet~ is never passed: it suppresses the messages that explain
-  early exits; mpv stderr is captured and non-zero exits ride the done
-  callback. Raw PCM needs the header: mpv ≥ 0.40 removed rawaudio demuxer
-  options.
+  Raw PCM needs the WAV header: mpv ≥ 0.40 removed rawaudio demuxer
+  options, and the header also gives IPC seek/playback-time a real file.
 - Prefetch: exactly one sentence ahead IN QUEUE ORDER (pump-driven after
-  start consumes the slot). Both enqueue-thrash (replace on every arrival)
-  and a no-op-while-anything-fetches guard each, alone, starved the next
-  entry to a cold fetch and made the server log 499s.
-- Serial pump: one entry fetching/writing at a time, into the shared
-  stream; queue behind it.  DONE-on-write makes the pump as fast as the
+  start consumes the slot). Both enqueue-thrash (replace on every
+  arrival) and a no-op-while-anything-fetches guard each, alone, starved
+  the next entry to a cold fetch and made the server log 499s.
+- Serial pump: one entry fetching/writing at a time, into the live
+  burst; queue behind it.  DONE-on-write makes the pump as fast as the
   fetches, which is what keeps prefetch gaps ahead of playback.
+- IPC discipline: mpv answers commands in order, one reply per command.
+  Fire-and-forget commands still consume a queue slot
+  (~pilish-speak-player--ipc-pending~ is the FIFO of one-shot reply
+  callbacks); skipping the slot desyncs every later reply.
+  ~file-pos~ is gone in mpv 0.42 — ~playback-time~ is the playhead.
+- No slot watchdog (rev#15 decision): every backend path completes DONE
+  or is curl-bounded (~--max-time 120~).  A force-resume around a bug
+  turned single failures into scrambled narration.
 
 ** 6.3 Failure policy (session-scoped, rev#12)
 
@@ -389,11 +406,13 @@ config):
 
 | var | default | meaning |
 | pilish-speak-provider-url | http://localhost:8000/v1 | OpenAI-compatible server root; audio/speech and chat/completions derived |
-| pilish-speak-tts-model | "qwen3-tts" | model id |
+| pilish-speak-tts-model | "qwen3-tts-base" | model id |
 | pilish-speak-voice | "ryan" | baked-in speaker |
 | pilish-speak-tts-seed | 42 | fixed seed => steady prosody |
 | pilish-speak-playback-speed | nil | mpv --speed multiplier |
 | pilish-speak-player-program | "mpv" | player binary; unwrapped builds keep it off D-Bus (see docstring) |
+| pilish-speak-mpv-idle-quit | 30 | seconds idle before the resident mpv quits; 0 disables |
+| pilish-speak-player-debug | nil | echo player lifecycle events (spawn, loadfile, seek, burst end) |
 | pilish-speak-paragraph-max-chars | 700 | size guard; oversized paragraph entries repacked at sentence boundaries |
 (internal: sentence cuts shorter than 4 chars are extended; not a knob)
 | pilish-speak-normalize-function | pilish-speak-normalize-llm | whole-reply rewriter (mode switch, DESIGN.org 6.4); nil selects the router |

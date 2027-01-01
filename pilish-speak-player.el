@@ -1,24 +1,26 @@
-;;; pilish-speak-player.el --- continuous-stream TTS playback -*- lexical-binding: t; -*-
+;;; pilish-speak-player.el --- resident-mpv TTS playback -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Steven Allen
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; No shell pipelines (DESIGN.org 6.2): Emacs owns each process so
-;; cancellation is a direct `delete-process' (silence <=100ms) and HTTP
-;; errors are reported before corrupt bytes reach the speaker.
+;; No shell pipelines into mpv (DESIGN.org 6.2): Emacs owns each
+;; process so cancellation is a direct `delete-process' (silence
+;; <=100ms) and HTTP errors are reported before corrupt bytes reach
+;; the speaker.
 ;;
-;; One mpv process serves a whole burst of speech: each entry appends
-;; raw PCM to a single stdin stream padded with silence, instead of
-;; starting a new player per sentence.  A self-written WAV header with
-;; unknown sizes makes mpv treat the concatenation as one endless
-;; track.  mpv starts with silence ahead of the first entry and seeks
-;; past it (detection blocks on buffered data; see
-;; `pilish-speak-player--start-pad-ms'), and closes when the byte-rate
-;; playhead predicts the audio has drained -- releasing the device
-;; promptly without ever underrunning.  The serial request pump lives
-;; in `pilish-speak-speak.el'.
+;; One RESIDENT mpv serves every burst: `--idle` plus an IPC socket,
+;; fed through a per-burst FIFO (writer: an exec'd `cat').  Measured
+;; on PipeWire: an idle mpv holds no audio stream at all, so the
+;; device is free between bursts and there is nothing to kill; mpv
+;; quits after an idle spell and respawns transparently.  Each burst
+;; streams like the old stdin design -- WAV header, start pad,
+;; entries padded with silence -- but format detection and drain are
+;; handled by mpv itself: the pad feeds detection, an IPC
+;; `playback-time' set skips it, and closing the FIFO writer EOFs the
+;; stream, after which mpv plays everything it buffered (measured).
+;; The serial request pump lives in `pilish-speak-speak.el'.
 
 ;;; Code:
 
@@ -40,7 +42,7 @@ server's root, not a full endpoint path."
   "Append PATH to `pilish-speak-provider-url' with one slash between."
   (concat (file-name-as-directory pilish-speak-provider-url) path))
 
-(defcustom pilish-speak-tts-model "qwen3-tts"
+(defcustom pilish-speak-tts-model "qwen3-tts-base"
   "Model id for the speech endpoint.
 llama-swap routes on this; see `pilish-speak-voice' for speakers."
   :type 'string :group 'pilish-speak-player)
@@ -60,7 +62,7 @@ fixed value makes prosody consistent across sentences."
 
 (defcustom pilish-speak-player-program "mpv"
   "Player program invoked by the default backend.
-Any mpv works: the stream process gets a poisoned
+Any mpv works: the player process gets a poisoned
 `DBUS_SESSION_BUS_ADDRESS', so neither mpv's built-in media-controls
 nor a wrapper-injected MPRIS module (Nixpkgs adds one via argv, which
 \\=`--no-config\\=' cannot veto) can reach the session bus."
@@ -75,7 +77,29 @@ narration."
   :type '(choice (const :tag "normal" nil) number)
   :group 'pilish-speak-player)
 
-;;;; Output stream constants.
+(defcustom pilish-speak-mpv-idle-quit 30
+  "Seconds of burst-free silence before the resident mpv quits.
+Idle mpv holds no audio device (measured on PipeWire), so this is
+pure tidiness: it ends the process (and its socket, scripts, and
+memory) when speaking goes out of use.  The next burst respawns it,
+hidden behind the first fetch's latency."
+  :type 'number
+  :group 'pilish-speak-player)
+
+(defcustom pilish-speak-player-debug nil
+  "Log player lifecycle events to the echo area.
+Covers mpv spawn/quit, burst load/seek/end, and lost audio."
+  :type 'boolean
+  :group 'pilish-speak)
+
+(defun pilish-speak-player--log (&rest args)
+  "Echo ARGS when `pilish-speak-player-debug'."
+  (when pilish-speak-player-debug
+    (apply #'message (concat "pilish-speak-player: " (car args))
+           (cdr args))))
+
+
+;;;; Audio format and padding.
 
 (defconst pilish-speak-player--sample-rate 24000
   "Sample rate of the endpoint's PCM output: 24 kHz mono s16le.")
@@ -84,46 +108,36 @@ narration."
   "MS milliseconds of silence as raw s16le mono bytes."
   (make-string (/ (* pilish-speak-player--sample-rate 2 ms) 1000) 0))
 
-;; The start seek parks the playhead exactly at the first entry's
-;; boundary, so this pad is the device spin-up's entire allowance:
-;; 400ms still clipped the first word on a cold mpv.  Mid-stream it
-;; doubles as headroom behind a fetch stall.  mpv exiting drops
-;; whatever the device had not yet played; the trailing pad absorbs
-;; that.  The gap is prosody, not protection.
+;; mpv starts consuming at the seek target the moment the burst loads;
+;; this pad is the device spin-up's allowance -- 400ms clipped the
+;; first word on a cold start.  Mid-burst it doubles as headroom
+;; behind a fetch stall.  The gap is prosody, not protection.
 (defconst pilish-speak-player--lead-silence-ms 1000
-  "Silence before the stream's first entry.")
+  "Silence between the seek target and the burst's first entry.")
 (defconst pilish-speak-player--gap-silence-ms 300
-  "Silence between consecutive entries on one stream.")
+  "Silence between consecutive entries on one burst.")
 (defconst pilish-speak-player--tail-silence-ms 500
-  "Silence written before a graceful close, so the drain is silent.")
+  "Silence written before ending a burst, so the drain is silent.")
 
-;; mpv runs libavformat format detection before playing, and detection
-;; blocks reading `analyzeduration' (5 s of audio) from the front of
-;; the stream.  A short entry on a kept-open pipe (a two-second
-;; announcement!) never fills that window: mpv sits idle until EOF --
-;; measured, 45 s of silence before "I'm back." finally played.  So
-;; every stream starts with silence past the detection window, and
-;; mpv begins with --force-seekable --start at the pad's end: the pad
-;; feeds detection and is skipped the instant it is buffered, leaving
-;; mpv parked at the boundary where the first entry's audio starts.
-;; The same trick keeps a slow-trickling first entry audible the
-;; moment its bytes arrive instead of ~5 s behind them.
+;; libavformat detection blocks reading `analyzeduration' (5 s of
+;; audio) from the front of a stream: a short burst on a pipe sat
+;; until EOF -- measured, 45 s of silence before a two-second
+;; announcement.  Every burst therefore leads with silence past the
+;; window, and an IPC `playback-time' set (with --force-seekable; a
+;; FIFO is not seekable) skips it.  Unlike the old --start flag, the
+;; set must wait for the file to load, which
+;; `pilish-speak-player--await-burst' does by polling.
 (defconst pilish-speak-player--start-pad-ms 6000
-  "Leading silence on every stream: fills detection, skipped by seek.
+  "Leading silence on every burst: fills detection, skipped by seek.
 Must exceed libavformat's 5 s analyzeduration window by a margin.")
 
-(defconst pilish-speak-player--close-margin-seconds 1.5
-  "Extra time past the predicted audio end before closing the stream.
-Covers scheduling slop and the audio output buffer, which runs a
-fraction of a second ahead of the clock.")
-
-(defconst pilish-speak-player--startup-lag-ms 1500
-  "Delay from spawning mpv to it actually consuming audio.
-Format probing (the start pad exists to feed it), the seek, and
-opening the output device all happen BEFORE playback's byte clock
-starts.  A playhead model anchored at the spawn under-reports what
-the stream still owes by this much, and closing on that model
-clips the end (observed: the last words vanished).")
+(defconst pilish-speak-player--close-margin-seconds 2.0
+  "Grace after the predicted audio end before ending the burst.
+The prediction only schedules the EOF -- mpv plays whatever it has
+buffered past a closed writer (measured) -- so being wrong by a
+second neither clips nor strands: it merely holds the idle player
+marginally longer.  The margin exists so a late-arriving entry can
+still join a live burst.")
 
 (defconst pilish-speak-player--wav-header
   ;; 44-byte RIFF/WAVE header, both size fields 0xFFFFFFFF: streamed
@@ -145,24 +159,42 @@ clips the end (observed: the last words vanished).")
    16 0                                   ; 16-bit
    100 97 116 97                          ; "data"
    255 255 255 255)                       ; data length = unknown
-  "WAV header the player writes before PCM audio bytes.")
+  "WAV header written at the head of every burst FIFO.")
 
-;;;; Output stream state.
+;;;; Player, IPC, and burst state.
 
-(defvar pilish-speak-player--stream nil
-  "Live mpv process reading the concatenated PCM stream, or nil.")
-(defvar pilish-speak-player--stream-stderr nil
-  "Stderr buffer of the stream process.")
-(defvar pilish-speak-player--stream-first nil
-  "Non-nil while the next entry leads the stream (no gap before it).")
-(defvar pilish-speak-player--stream-bytes 0
-  "Audio bytes written to the current stream (not the WAV header).
-Playback is exactly 48000 byte/s, so this divided by the rate is the
-audio timeline's end; minus elapsed time it is what mpv still owes.")
-(defvar pilish-speak-player--stream-start 0.0
-  "`float-time' when the current stream process was spawned.")
+(defvar pilish-speak-player--mpv nil
+  "Resident mpv process, or nil.")
+(defvar pilish-speak-player--mpv-stderr nil
+  "Stderr buffer of the resident mpv.")
+(defvar pilish-speak-player--mpv-quit-timer nil
+  "Timer quitting an idle resident mpv.")
+(defvar pilish-speak-player--sock nil
+  "IPC socket process to the resident mpv, or nil.")
+(defvar pilish-speak-player--ipc-tail ""
+  "Partial IPC line, awaiting its newline.")
+(defvar pilish-speak-player--ipc-pending nil
+  "FIFO of one-shot callbacks receiving mpv reply lines.
+mpv answers every command in order, so a queue is enough matching.")
+(defvar pilish-speak-player--burst nil
+  "Writer process (an exec'd `cat') piping into the burst FIFO.")
+(defvar pilish-speak-player--fifo nil
+  "Path of the live burst FIFO, or nil.")
+(defvar pilish-speak-player--burst-count 0
+  "Counter giving each burst FIFO a fresh name.")
+(defvar pilish-speak-player--burst-first t
+  "Non-nil while the next entry leads the burst (no gap before it).")
+(defvar pilish-speak-player--burst-bytes 0
+  "Audio bytes written to the current burst (not the WAV header).
+Used only to PREDICT the audio end for scheduling the burst close;
+correctness no longer depends on the prediction (mpv drains what it
+buffered before closing).")
+(defvar pilish-speak-player--load-timer nil
+  "Timer awaiting mpv startup, then burst load, then the seek.")
+(defvar pilish-speak-player--seek-done nil
+  "Non-nil once the seek past the start pad has been issued.")
 (defvar pilish-speak-player--close-timer nil
-  "Timer closing the stream at its predicted audio end.")
+  "Timer ending the burst at its predicted audio end.")
 (defvar pilish-speak-player--fetch nil
   "curl process writing the entry currently being streamed.")
 (defvar pilish-speak-player--prepared nil
@@ -175,17 +207,29 @@ audio timeline's end; minus elapsed time it is what mpv still owes.")
   (and (executable-find "curl")
        (executable-find pilish-speak-player-program)))
 
+(defun pilish-speak-player--socket-path ()
+  "Unix socket path of the resident mpv's IPC server."
+  (expand-file-name (format "pilish-speak-mpv-%d.sock" (emacs-pid))
+                    (or (getenv "XDG_RUNTIME_DIR")
+                        temporary-file-directory)))
+
+;;;; Public API (used by pilish-speak-speak.el).
+
 (defun pilish-speak-player-stop ()
-  "Immediate silence: kill the output stream and any active fetch.
+  "Immediate silence: abandon the burst and kill any active fetch.
 Prefetched audio survives a stop; use `pilish-speak-player-discard'
-to drop it."
-  (when pilish-speak-player--close-timer
-    (cancel-timer pilish-speak-player--close-timer)
-    (setq pilish-speak-player--close-timer nil))
-  (dolist (p (list pilish-speak-player--fetch pilish-speak-player--stream))
-    (when (and p (process-live-p p)) (delete-process p)))
-  (setq pilish-speak-player--fetch nil
-        pilish-speak-player--stream nil))
+to drop it.  mpv itself stays resident (idle, device released)."
+  (dolist (timer (list pilish-speak-player--close-timer
+                       pilish-speak-player--load-timer))
+    (when timer (cancel-timer timer)))
+  (setq pilish-speak-player--close-timer nil
+        pilish-speak-player--load-timer nil)
+  (pilish-speak-player--ipc-send '("stop"))
+  (when (and pilish-speak-player--fetch
+             (process-live-p pilish-speak-player--fetch))
+    (delete-process pilish-speak-player--fetch))
+  (setq pilish-speak-player--fetch nil)
+  (pilish-speak-player--kill-writer))
 
 (defun pilish-speak-player-discard ()
   "Drop prefetched audio and any in-flight prefetch request."
@@ -238,15 +282,15 @@ NEXT never got prefetched once any other fetch was in flight."
                            (cons text buf))
                    (when (buffer-live-p buf) (kill-buffer buf))))))))
       ;; Attributes let `start' adopt an in-flight prefetch and pipe
-      ;; its remaining bytes straight into the output stream.
+      ;; its remaining bytes straight into the burst.
       (process-put proc 'pilish-speak-text text)
       (process-put proc 'pilish-speak-buf buf)
       (setq pilish-speak-player--prepare-fetch proc)))))
 
 (defun pilish-speak-player-start (text done)
-  "Append TEXT's speech to the continuous output stream.
+  "Append TEXT's speech to the current burst.
 Call DONE as (DONE &optional ERROR) once every byte of TEXT is
-written to the stream -- playback runs ahead of DONE, which keeps
+written to the burst -- playback runs ahead of DONE, which keeps
 the serial request pump decoupled from playback.  Prefetched audio
 is adopted when it matches: a finished fetch writes from its
 buffer, an in-flight one is followed byte-wise."
@@ -266,50 +310,273 @@ buffer, an in-flight one is followed byte-wise."
         (pilish-speak-player--write-entry
          buf (pilish-speak-player--start-fetch text buf) done))))))
 
-(defun pilish-speak-player--forget-stream ()
-  "Drop references to the (presumably dead) stream process."
-  (setq pilish-speak-player--stream nil
-        pilish-speak-player--stream-first nil
-        pilish-speak-player--stream-bytes 0)
-  (when (and pilish-speak-player--stream-stderr
-             (buffer-live-p pilish-speak-player--stream-stderr))
-    (kill-buffer pilish-speak-player--stream-stderr))
-  (setq pilish-speak-player--stream-stderr nil))
+;;;; mpv lifecycle.
 
-(defun pilish-speak-player--ensure-stream ()
-  "Return the live output stream, starting one with lead padding.
-The stream is one mpv reading an endless unknown-length WAV: header
-once, then concatenated PCM."
-  (when (and pilish-speak-player--stream
-             (not (process-live-p pilish-speak-player--stream)))
-    (pilish-speak-player--forget-stream))
-  (or pilish-speak-player--stream
+(defun pilish-speak-player--mpv-command ()
+  "Resident mpv argv: idle at startup, IPC-addressable, mute to UI.
+No --really-quiet: it suppresses the very messages that explain
+exits; --no-terminal silences the log, and --log-file=/dev/stderr
+reopens it into the stderr buffer."
+  (append
+   (list pilish-speak-player-program
+         "--no-config" "--no-terminal" "--log-file=/dev/stderr"
+         "--idle=yes" "--force-seekable=yes"
+         "--input-default-bindings=no"
+         (concat "--input-ipc-server="
+                 (pilish-speak-player--socket-path)))
+   (when pilish-speak-playback-speed
+     (list (format "--speed=%g" pilish-speak-playback-speed)))))
+
+(defun pilish-speak-player--ensure-mpv ()
+  "Return the resident mpv, starting it when absent or dead.
+An idle mpv holds no audio stream (measured on PipeWire: no
+Stream/Output/Audio node while idle), so residency costs nothing
+between bursts and spares every next burst its spawn latency."
+  (when (and pilish-speak-player--mpv
+             (not (process-live-p pilish-speak-player--mpv)))
+    (pilish-speak-player--forget-mpv))
+  (when pilish-speak-player--mpv-quit-timer
+    (cancel-timer pilish-speak-player--mpv-quit-timer)
+    (setq pilish-speak-player--mpv-quit-timer nil))
+  (or pilish-speak-player--mpv
       (let ((errbuf (generate-new-buffer " *pilish-speak-mpv-stderr*"))
-            ;; Poison the session bus for the player: a TTS stream must
-            ;; not grab global media keys or show up in the desktop's
-            ;; "Now Playing".  This stops distro-injected MPRIS modules
-            ;; (e.g. Nixpkgs mpris.so, added via wrapper argv that
-            ;; --no-config cannot veto) from ever reaching the bus.
-            ;; /dev/null is a deliberately invalid bus address; the D-Bus
-            ;; open fails fast and the media module disables itself.
+            ;; Poison the session bus: a TTS player must not grab
+            ;; global media keys or appear in "Now Playing".  This is
+            ;; what stops distro-injected MPRIS modules (Nixpkgs adds
+            ;; mpris.so via wrapper argv that --no-config cannot
+            ;; veto): the bus open fails fast and the module disables
+            ;; itself.
             (process-environment
              (cons "DBUS_SESSION_BUS_ADDRESS=/dev/null"
-                   process-environment)))
+                   process-environment))
+            (sock (pilish-speak-player--socket-path)))
+        ;; A stale socket from a crashed mpv would block the bind.
+        (ignore-errors (delete-file sock))
         (let ((proc
                (make-process
-                   :name "pilish-speak-stream"
+                :name "pilish-speak-mpv"
+                :noquery t
+                :connection-type 'pipe
+                :stderr errbuf
+                :command (pilish-speak-player--mpv-command)
+                :sentinel
+                (lambda (proc _event)
+                  (when (and (memq (process-status proc) '(exit signal))
+                             (eq proc pilish-speak-player--mpv))
+                    ;; A silent stderr on nonzero exit is mpv
+                    ;; reacting to its world being taken away
+                    ;; (stop/quit); anything else is worth seeing.
+                    (let ((code (ignore-errors
+                                  (process-exit-status proc))))
+                      (when (and (eq (process-status proc) 'exit)
+                                 (not (equal code 0)))
+                        (let ((tail (string-trim
+                                     (pilish-speak-player--stderr-tail
+                                      errbuf 200))))
+                          (unless (string-empty-p tail)
+                            (display-warning
+                             'pilish-speak
+                             (format "player exited %s: %s"
+                                     code tail))))))
+                    (pilish-speak-player--forget-burst)
+                    (pilish-speak-player--forget-mpv))))))
+          (setq pilish-speak-player--mpv proc
+                pilish-speak-player--mpv-stderr errbuf)
+          (pilish-speak-player--log "mpv spawned pid=%s" (process-id proc))))
+  pilish-speak-player--mpv))
+
+(defun pilish-speak-player--forget-mpv ()
+  "Drop references to the (presumably dead) resident mpv."
+  (setq pilish-speak-player--mpv nil)
+  (when (and pilish-speak-player--mpv-stderr
+             (buffer-live-p pilish-speak-player--mpv-stderr))
+    (kill-buffer pilish-speak-player--mpv-stderr))
+  (setq pilish-speak-player--mpv-stderr nil)
+  (when pilish-speak-player--mpv-quit-timer
+    (cancel-timer pilish-speak-player--mpv-quit-timer)
+    (setq pilish-speak-player--mpv-quit-timer nil))
+  (when (and pilish-speak-player--sock
+             (process-live-p pilish-speak-player--sock))
+    (delete-process pilish-speak-player--sock))
+  (setq pilish-speak-player--sock nil
+        pilish-speak-player--ipc-tail ""
+        pilish-speak-player--ipc-pending nil))
+
+(defun pilish-speak-player--schedule-mpv-quit ()
+  "Quit the resident mpv unless a burst starts first."
+  (when pilish-speak-player--mpv-quit-timer
+    (cancel-timer pilish-speak-player--mpv-quit-timer))
+  (when (and (> pilish-speak-mpv-idle-quit 0) pilish-speak-player--mpv)
+    (let ((mpv pilish-speak-player--mpv))
+      (setq pilish-speak-player--mpv-quit-timer
+            (run-with-timer pilish-speak-mpv-idle-quit nil
+                            (lambda ()
+                              (setq pilish-speak-player--mpv-quit-timer nil)
+                              (when (and (eq mpv pilish-speak-player--mpv)
+                                         (not pilish-speak-player--burst))
+                                (pilish-speak-player--ipc-send '("quit"))
+                                ;; If mpv ignores quit, pull the plug;
+                                ;; it owes us nothing by now (the
+                                ;; burst ended by prediction + margin
+                                ;; + drain).
+                                (run-with-timer
+                                 5 nil
+                                 (lambda ()
+                                   (when (eq mpv pilish-speak-player--mpv)
+                                     (delete-process mpv)))))))))))
+
+;;;; IPC.
+
+(defun pilish-speak-player--ipc-ensure ()
+  "Return a connected IPC socket to the resident mpv, or nil.
+Connection is lazy and retrying: mpv creates its socket a moment
+after spawn, and a dead socket is reconnected on next use."
+  (cond
+   ((and pilish-speak-player--sock
+         (process-live-p pilish-speak-player--sock))
+    pilish-speak-player--sock)
+   ((or (null pilish-speak-player--mpv)
+        (not (process-live-p pilish-speak-player--mpv)))
+    nil)
+   (t
+    (setq pilish-speak-player--ipc-tail "")
+    (setq pilish-speak-player--sock
+          (ignore-errors
+            (make-network-process
+             :name "pilish-speak-ipc"
+             :noquery t
+             :family 'local
+             :service (pilish-speak-player--socket-path)
+             :coding 'no-conversion
+             :filter #'pilish-speak-player--ipc-filter
+             :sentinel
+             (lambda (proc _event)
+               (when (and (eq proc pilish-speak-player--sock)
+                          (memq (process-status proc) '(exit signal closed)))
+                 (setq pilish-speak-player--sock nil
+                       pilish-speak-player--ipc-tail ""))))))
+    pilish-speak-player--sock)))
+
+(defun pilish-speak-player--ipc-filter (_proc text)
+  "Dispatch complete IPC lines from TEXT to pending callbacks.
+mpv answers every command with exactly one line, in order, so a
+callback queue matches replies to requests; a line that fails to
+parse still consumes a callback (better a nil than a desync)."
+  (setq pilish-speak-player--ipc-tail
+        (concat pilish-speak-player--ipc-tail text))
+  (let (end)
+    (while (setq end (string-search "\n" pilish-speak-player--ipc-tail))
+      (let* ((line (substring pilish-speak-player--ipc-tail 0 end))
+             (parsed (ignore-errors (json-read-from-string line))))
+        (setq pilish-speak-player--ipc-tail
+              (substring pilish-speak-player--ipc-tail (1+ end)))
+        (let ((cb (pop pilish-speak-player--ipc-pending)))
+          (when cb
+            (ignore-errors (funcall cb parsed))))))))
+
+(defun pilish-speak-player--ipc-reply-field (parsed field)
+  "Value of FIELD (a symbol) in IPC reply PARSED, or nil."
+  (when (and (consp parsed) (not (vectorp parsed)))
+    (cdr (assq field parsed))))
+
+(defun pilish-speak-player--ipc-send (command &optional callback)
+  "Send one mpv COMMAND (list of strings); CALLBACK gets the reply.
+Fire-and-forget when CALLBACK is nil.  Returns nil (and drops
+CALLBACK) when no socket is currently connectable -- callers that
+cannot afford a lost command poll through
+`pilish-speak-player--await-burst' instead."
+  (when-let* ((proc (pilish-speak-player--ipc-ensure)))
+    ;; Every command gets a queue slot, callback or not: mpv replies
+    ;; to ALL of them, and a reply without its slot would deliver a
+    ;; reply to the wrong waiter.
+    (setq pilish-speak-player--ipc-pending
+          (nconc pilish-speak-player--ipc-pending (list callback)))
+    (condition-case nil
+        (progn
+          (process-send-string
+           proc
+           (concat (json-encode `((command . ,(vconcat command)))) "\n"))
+          t)
+      (error
+       ;; Nothing was sent, so nothing will reply: drop our slot.
+       (setq pilish-speak-player--ipc-pending
+             (nbutlast pilish-speak-player--ipc-pending))
+       nil))))
+
+;;;; Bursts.
+
+(defun pilish-speak-player--kill-writer ()
+  "Kill the burst writer (EOFing the FIFO for mpv) and clean up."
+  (when (and pilish-speak-player--burst
+             (process-live-p pilish-speak-player--burst))
+    (delete-process pilish-speak-player--burst))
+  (pilish-speak-player--forget-burst))
+
+(defun pilish-speak-player--forget-burst ()
+  "Drop references to the (presumably finished) burst."
+  (setq pilish-speak-player--burst nil
+        pilish-speak-player--burst-first t
+        pilish-speak-player--burst-bytes 0
+        pilish-speak-player--seek-done nil)
+  (when pilish-speak-player--load-timer
+    (cancel-timer pilish-speak-player--load-timer)
+    (setq pilish-speak-player--load-timer nil))
+  (when (and pilish-speak-player--fifo
+             (file-exists-p pilish-speak-player--fifo))
+    (ignore-errors (delete-file pilish-speak-player--fifo)))
+  (setq pilish-speak-player--fifo nil))
+
+(defun pilish-speak-player--ensure-burst ()
+  "Return the live burst writer, starting a burst when idle.
+A burst is one FIFO mpv loads as a file: the writer is `cat'
+EXECed (so `delete-process' kills cat directly -- no shell to
+orphan it) with its stdout on the FIFO.  Opening the FIFO write
+end blocks until mpv opens the read end, and mpv's load does the
+same until a writer exists: they rendezvous, no timing logic
+needed.  Bytes written before either end connects queue in Emacs
+process buffers as usual.
+
+A late entry finding the burst pending close joins the live one
+instead -- the close margin exists precisely to allow this."
+  (when (and pilish-speak-player--burst
+             (not (process-live-p pilish-speak-player--burst)))
+    (pilish-speak-player--forget-burst))
+  (when pilish-speak-player--close-timer
+    (cancel-timer pilish-speak-player--close-timer)
+    (setq pilish-speak-player--close-timer nil))
+  (or pilish-speak-player--burst
+      (when (pilish-speak-player--ensure-mpv)
+        (let ((fifo (expand-file-name
+                     (format "pilish-speak-%d-%d.pcm"
+                             (emacs-pid)
+                             (cl-incf pilish-speak-player--burst-count))
+                     temporary-file-directory)))
+          (ignore-errors (delete-file fifo))
+          (unless (zerop (ignore-errors
+                           (call-process "mkfifo" nil nil nil fifo)))
+            (display-warning 'pilish-speak
+                             (format "cannot create burst FIFO %s" fifo))
+            (setq fifo nil))
+          (when fifo
+          (let* ((errbuf (generate-new-buffer " *pilish-speak-writer-err*"))
+                 (proc
+                  (make-process
+                   :name "pilish-speak-writer"
                    :noquery t
                    :coding 'binary
                    :connection-type 'pipe
                    :stderr errbuf
-                   :command (pilish-speak-player--mpv-command)
+                   :command (list shell-file-name "-c"
+                                  (format "exec cat > %s"
+                                          (shell-quote-argument fifo)))
                    :sentinel
                    (lambda (proc _event)
                      (when (and (memq (process-status proc) '(exit signal))
-                                (eq proc pilish-speak-player--stream))
-                       ;; A silent stderr on nonzero exit is mpv
-                       ;; reacting to the stream being taken away;
-                       ;; anything else is worth seeing.
+                                (eq proc pilish-speak-player--burst))
+                       ;; Writer death IS burst end (its EOF drains
+                       ;; mpv to idle).  Unexpected early death --
+                       ;; cat cannot open its output -- is worth a
+                       ;; look.
                        (let ((code (ignore-errors
                                      (process-exit-status proc))))
                          (when (and (eq (process-status proc) 'exit)
@@ -320,107 +587,170 @@ once, then concatenated PCM."
                              (unless (string-empty-p tail)
                                (display-warning
                                 'pilish-speak
-                                (format "player exited %s: %s"
+                                (format "burst writer exited %s: %s"
                                         code tail))))))
-                       (pilish-speak-player--forget-stream))))))
-          (setq pilish-speak-player--stream proc
-                pilish-speak-player--stream-stderr errbuf
-                pilish-speak-player--stream-first t
-                pilish-speak-player--stream-start (float-time))
-          ;; Header, then the start pad (feeds detection; the seek
-          ;; skips it) plus lead (device-resume clip protection,
-          ;; played audibly after the seek).  A process that cannot
-          ;; take its preamble is no stream at all: kill it and let
-          ;; the caller see "cannot start player".
-          (if (condition-case nil
-                  (let ((pad (pilish-speak-player--silence
-                              (+ pilish-speak-player--start-pad-ms
-                                 pilish-speak-player--lead-silence-ms))))
-                    (process-send-string proc
-                                         pilish-speak-player--wav-header)
-                    (process-send-string proc pad)
-                    (cl-incf pilish-speak-player--stream-bytes
-                             (length pad))
-                    t)
-                (error nil))
-              proc
-            (when (process-live-p proc) (delete-process proc))
-            (pilish-speak-player--forget-stream)
-            nil)))))
+                       (kill-buffer errbuf)
+                       (pilish-speak-player--forget-burst)
+                       (pilish-speak-player--schedule-mpv-quit))))))
+            (setq pilish-speak-player--burst proc
+                  pilish-speak-player--fifo fifo
+                  pilish-speak-player--burst-first t
+                  pilish-speak-player--burst-bytes 0
+                  pilish-speak-player--seek-done nil)
+            ;; Schedule the loadfile/seek handshake BEFORE the first
+            ;; write.  A process-send-string that outruns its reader
+            ;; blocks -- pumping timers -- and the timer issuing
+            ;; loadfile is what creates the reader; writing the
+            ;; preamble first would block until the await gave up.
+            (pilish-speak-player--await-burst proc)
+            ;; Preamble: WAV header, detection pad, audible lead.
+            (condition-case nil
+                (progn
+                  (process-send-string proc pilish-speak-player--wav-header)
+                  (process-send-string
+                   proc
+                   (pilish-speak-player--silence
+                    (+ pilish-speak-player--start-pad-ms
+                       pilish-speak-player--lead-silence-ms)))
+                  (cl-incf pilish-speak-player--burst-bytes
+                           (+ 44 (* 2 (/ (+ pilish-speak-player--start-pad-ms
+                                            pilish-speak-player--lead-silence-ms)
+                                         1000)
+                                    pilish-speak-player--sample-rate)))
+                  proc)
+              (error
+               (when (process-live-p proc) (delete-process proc))
+               (pilish-speak-player--forget-burst)
+               nil))))))))
 
-(defun pilish-speak-player--close-stream ()
-  "Close the stream: trailing silence, brief grace, then kill.
-EOF was tried and REJECTED (measured): mpv takes stdin EOF as the
-end of the stream and exits while its buffer still holds audio --
-it dropped seconds of tail in a headless test.  Killing is safe
-only once playback has actually finished, and the playhead model
-(with its startup lag) is what times that; a stream whose bytes
-all played has nothing left to clip."
+(defun pilish-speak-player--await-burst (writer)
+  "Drive burst startup: connect IPC, load the FIFO, skip the pad.
+Polls every 100ms because both mpv's socket and its file-loaded
+state appear asynchronously; the seek itself is a single
+`playback-time' set.  Bytes already written wait in buffers, so
+nothing is lost while this runs -- it only decides when they start
+sounding."
+  (let ((deadline (+ (float-time) 10.0))
+        (loaded nil))
+    (letrec ((step (lambda ()
+      (setq pilish-speak-player--load-timer nil)
+      (cond
+       ;; Burst gone (or replaced) while waiting: done.
+       ((not (eq writer pilish-speak-player--burst))
+        nil)
+       ((> (float-time) deadline)
+        (display-warning
+         'pilish-speak "player never accepted the burst; audio was lost")
+        (pilish-speak-player--log "burst never accepted; %s bytes lost" pilish-speak-player--burst-bytes)
+        (pilish-speak-player--kill-writer))
+       ((not loaded)
+        ;; Wait for mpv to leave idle (it opens the FIFO, releasing
+        ;; the blocked writer, when the loadfile below starts).  A
+        ;; failed send reschedules directly: the reply callback is
+        ;; this chain's heartbeat and must never be lost.
+        (let* ((reschedule
+                (lambda ()
+                  (setq pilish-speak-player--load-timer
+                        (run-with-timer 0.1 nil step))))
+               (reply-cb
+                (lambda (reply)
+                  (when (eq writer pilish-speak-player--burst)
+                    (if (eq t (pilish-speak-player--ipc-reply-field
+                               reply 'data))
+                        (pilish-speak-player--ipc-send
+                         (list "loadfile" pilish-speak-player--fifo))
+                      (pilish-speak-player--log "loadfile %s" pilish-speak-player--fifo)
+                      (setq loaded t))
+                    (funcall reschedule)))))
+          (unless (pilish-speak-player--ipc-send
+                   '("get_property" "idle-active") reply-cb)
+            (setq pilish-speak-player--load-timer
+                  (run-with-timer 0.2 nil step)))))
+       ((not pilish-speak-player--seek-done)
+        ;; Skip the detection pad.  Bytes may or may not be buffered
+        ;; yet; --force-seekable makes the skip work either way
+        ;; (forward seek by discard).
+        (when (pilish-speak-player--ipc-send
+               (list "set_property" "playback-time"
+                     (/ (float pilish-speak-player--start-pad-ms) 1000.0)))
+          (setq pilish-speak-player--seek-done t))
+          (pilish-speak-player--log "seek past %sms pad" pilish-speak-player--start-pad-ms)
+        (setq pilish-speak-player--load-timer
+              (run-with-timer 0.1 nil step)))
+       (t nil)))))
+      (setq pilish-speak-player--load-timer
+            (run-with-timer 0 nil step)))))
+
+(defun pilish-speak-player--end-burst ()
+  "End the burst: trailing silence, then EOF down the writer.
+NOT `delete-process': the writer's stdin may still hold seconds of
+queued entry audio (cat forwards at mpv's consumption rate), and a
+killed writer drops it.  `process-send-eof' sequences perfectly --
+EOF follows every byte already sent, cat forwards the rest and
+closes the FIFO itself, and mpv plays everything it received even
+at EOF (measured) before idling, which releases the device.
+Fallback timer: a cat stuck for any reason gets killed after 10 s;
+by then its queue is long drained."
+  (pilish-speak-player--log "burst ending at %s bytes"
+    pilish-speak-player--burst-bytes)
   (when pilish-speak-player--close-timer
     (cancel-timer pilish-speak-player--close-timer)
     (setq pilish-speak-player--close-timer nil))
-  (when-let* ((proc pilish-speak-player--stream)
+  (when-let* ((proc pilish-speak-player--burst)
               ((process-live-p proc)))
-    (when (> pilish-speak-player--stream-bytes 0)
+    (when (> pilish-speak-player--burst-bytes 0)
       (ignore-errors
         (process-send-string proc
                              (pilish-speak-player--silence
                               pilish-speak-player--tail-silence-ms))))
-    (sleep-for 0.2)
-    (delete-process proc)))
-
-(defun pilish-speak-player--playhead-margin ()
-  "Seconds of written audio the stream still owes the listener.
-PCM is exactly 48000 byte/s, so bytes written convert mechanically
-into the audio timeline.  mpv skips the start pad instantly (seek),
-then plays in real time from a point `pilish-speak-player--startup-lag-ms'
-after the spawn: bytes written during that lag have not been
-consumed, so the lag is owed like any other byte."
-  (- (/ (float pilish-speak-player--stream-bytes)
-        (* 2.0 pilish-speak-player--sample-rate))
-     (/ (float pilish-speak-player--start-pad-ms) 1000.0)
-     (/ (float pilish-speak-player--startup-lag-ms) 1000.0)
-     (- (float-time) pilish-speak-player--stream-start)))
+    (run-with-timer
+     10 nil
+     (lambda ()
+       (when (eq proc pilish-speak-player--burst)
+         (delete-process proc))))
+    (condition-case nil
+        (process-send-eof proc)
+      ;; A writer past saving gets the direct treatment.
+      (error (delete-process proc)))))
 
 (defun pilish-speak-player--arm-close ()
-  "Close the stream shortly after its audio is predicted to end.
-A fixed idle timer is wrong in both directions: long enough to
-strand a short entry behind libavformat's EOF-flush of format
-detection (observed: 45 s of silence before a two-second
-announcement), short enough to cut off a prefetched minute of
-reply.  Closing at the playhead releases the audio device within
-~2 s of the last word.
-
-The timer re-checks the playhead when it fires, because a live
-fetch keeps writing after arming; close fires even against a
-stalled fetch -- bytes that stopped flowing for longer than the
-buffered silence never resume cleanly (mpv does not reliably
-restart after an underrun), and the pump's error recovery handles
-the failed entry."
+  "Schedule the burst close at the predicted audio end.
+The prediction (bytes written at a mechanical 48000 B/s, minus the
+seek-skipped pad) only decides WHEN to EOF and is allowed to be
+wrong: EOF after drain is a no-op, EOF before drain still plays
+everything written.  The margin's real job is letting a late entry
+join a live burst instead of starting a new one mid-seam."
   (when pilish-speak-player--close-timer
     (cancel-timer pilish-speak-player--close-timer))
-  (let ((stream pilish-speak-player--stream))
+  (let ((burst pilish-speak-player--burst))
     (setq pilish-speak-player--close-timer
           (run-with-timer
-           (max 0.5 (+ (pilish-speak-player--playhead-margin)
-                       pilish-speak-player--close-margin-seconds))
+           (max 0.5
+                (+ (- (/ (float pilish-speak-player--burst-bytes)
+                         (* 2.0 pilish-speak-player--sample-rate))
+                      (/ (float pilish-speak-player--start-pad-ms)
+                         1000.0))
+                   pilish-speak-player--close-margin-seconds))
            nil
            (lambda ()
              (setq pilish-speak-player--close-timer nil)
-             (when (eq stream pilish-speak-player--stream)
-               (if (plusp (pilish-speak-player--playhead-margin))
-                   (pilish-speak-player--arm-close)
-                 (pilish-speak-player--close-stream))))))))
+             ;; The snapshot must still be THE live burst: a nil
+             ;; snapshot (entry failed with no burst) or a finished
+             ;; one must never end a burst that started since.
+             (when (and burst (eq burst pilish-speak-player--burst))
+               (pilish-speak-player--end-burst)))))))
+
+;;;; Entry writing.
 
 (defun pilish-speak-player--write-entry (buf fetch done)
-  "Write BUF, plus live FETCH's remaining bytes, into the stream.
+  "Write BUF, plus live FETCH's remaining bytes, into the burst.
 DONE fires once the entry is fully written or on the first error."
-  (if (not (pilish-speak-player--ensure-stream))
+  (if (not (pilish-speak-player--ensure-burst))
       (progn
         (when (buffer-live-p buf) (kill-buffer buf))
         (when fetch (pilish-speak-player--kill-stderr fetch))
         (funcall done "cannot start player"))
-    (let ((stream pilish-speak-player--stream)
+    (let ((burst pilish-speak-player--burst)
           (failed nil))
       (cl-flet ((finish (error)
                   (when (buffer-live-p buf) (kill-buffer buf))
@@ -430,20 +760,20 @@ DONE fires once the entry is fully written or on the first error."
                       (setq pilish-speak-player--fetch nil)))
                   (funcall done error)
                   (pilish-speak-player--arm-close)))
-        ;; Separate this entry from its predecessor on the same stream.
-        (if pilish-speak-player--stream-first
-            (setq pilish-speak-player--stream-first nil)
+        ;; Separate this entry from its predecessor on the burst.
+        (if pilish-speak-player--burst-first
+            (setq pilish-speak-player--burst-first nil)
           (process-send-string
-           stream
+           burst
            (pilish-speak-player--silence
             pilish-speak-player--gap-silence-ms)))
         ;; Copy out what already arrived, then follow the rest.  A send
-        ;; racing the player's death signals; treat it as failure.
+        ;; racing the writer's death signals; treat it as failure.
         (condition-case nil
             (when (and (buffer-live-p buf) (> (buffer-size buf) 0))
               (let ((data (with-current-buffer buf (buffer-string))))
-                (process-send-string stream data)
-                (cl-incf pilish-speak-player--stream-bytes (length data))))
+                (process-send-string burst data)
+                (cl-incf pilish-speak-player--burst-bytes (length data))))
           (error (setq failed t)))
         (if (not fetch)
             (finish (and failed "player exited during entry"))
@@ -451,11 +781,11 @@ DONE fires once the entry is fully written or on the first error."
           (set-process-filter
            fetch
            (lambda (_proc data)
-             (if (process-live-p stream)
+             (if (process-live-p burst)
                  (condition-case nil
                      (progn
-                       (process-send-string stream data)
-                       (cl-incf pilish-speak-player--stream-bytes
+                       (process-send-string burst data)
+                       (cl-incf pilish-speak-player--burst-bytes
                                 (length data)))
                    (error (setq failed t)))
                (setq failed t))))
@@ -468,7 +798,7 @@ DONE fires once the entry is fully written or on the first error."
                     ((not (zerop (ignore-errors
                                    (process-exit-status proc))))
                      (finish (pilish-speak-player--fetch-error proc)))
-                    ((not (process-live-p stream))
+                    ((not (process-live-p burst))
                      (finish "player exited during entry"))
                     (t (finish nil))))))
             (set-process-sentinel
@@ -481,27 +811,7 @@ DONE fires once the entry is fully written or on the first error."
             (unless (process-live-p fetch)
               (funcall fetch-done fetch))))))))
 
-
-
-(defun pilish-speak-player--mpv-command ()
-  "mpv argv reading audio from stdin.
-No --really-quiet: it suppresses the very messages that explain
-early exits; diagnostics go to the stderr buffer instead."
-  ;; --no-terminal is required (stdin carries audio, not keystrokes)
-  ;; but it silences mpv's log entirely; --log-file=/dev/stderr opens
-  ;; the very pipe the stderr buffer reads, restoring diagnostics.
-  ;; The --start seek is what makes the leading pad inaudible: mpv
-  ;; buffers and skips it (forward-seek by discard, hence
-  ;; --force-seekable) and waits at the boundary where audio begins.
-  (append
-   (list pilish-speak-player-program
-         "--no-config" "--no-terminal" "--log-file=/dev/stderr"
-         "--force-seekable=yes"
-         (format "--start=%.3f"
-                 (/ (float pilish-speak-player--start-pad-ms) 1000.0)))
-   (when pilish-speak-playback-speed
-     (list (format "--speed=%g" pilish-speak-playback-speed)))
-   (list "-")))
+;;;; curl and diagnostics.
 
 (defun pilish-speak-player--curl-command (text)
   "curl argv requesting TEXT as speech from the endpoint."
