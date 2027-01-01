@@ -19,6 +19,8 @@ Use when editing the rewriter system prompt (pilish-speak-normalize--system in p
 ## Pitfalls
 - The rewriter prompt is one Elisp string: quotes inside it are \" escapes. The edit tool (JSON params) and python both tend to produce \\" (literal backslash + string terminator), which byte-compiles WRONG or silently truncates. After any edit touching quoted example text in the prompt, verify by reading the parsed string at runtime: elisp-run (substring pilish-speak-normalize--system (- (length it) 320)) -- not by grepping the file.
 - The 300-1800 char sampling filter excludes exactly the long tour replies most likely to misbehave; incident reports need targeted grep, not sampling.
+- Recover incident transcripts from session JSONL (rg the user prompt under ~/.pi/agent/sessions/), never synthesize lookalikes: a hand-written "same shape" reply may fail to fire while the real one fires 3/3 (explanation-meta bug).
+- Pure-explanation replies get converted into meta-reports ("I explain how X... I then summarize a table...") when artifact rules match the shape "explains what X is or does". Guard-clause wording alone failed 3/3; a worked example shaped like the failure fixed it 0/3.
 ## Verification
 1. Fluff strings absent from all re-transcribed flagged samples (grep -o returns nothing).
 2. At least one guard case (open verification narration, quoted material, findings) still present in output.
