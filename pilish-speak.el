@@ -263,6 +263,15 @@ overrides it."
            ;; text, nothing for the rewriter to do.
            (pilish-speak--enqueue-raw (pilish-speak--session proc)
                                       "I'm compacting my context.  I'll be right back."))
+          ("compaction_end"
+           ;; Only a compaction that actually finished deserves the
+           ;; return; an abort means the user already moved on, and a
+           ;; failure will surface through normal error handling.
+           ;; JSON false arrives as :false, which is truthy.
+           (unless (or (eq t (plist-get event :aborted))
+                       (plist-get event :errorMessage))
+             (pilish-speak--enqueue-raw (pilish-speak--session proc)
+                                        "I'm back.")))
           ("agent_settled"
            ;; JSON false arrives as :false, which is TRUTHY in Elisp;
            ;; only an explicit t means the reply was aborted.

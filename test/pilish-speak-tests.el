@@ -869,7 +869,25 @@ them reads the world aloud as if the assistant had authored it."
           (pilish-speak-tests--drain)
           (should (string-search "compacting my context"
                                  (pilish-speak-tests--heard)))
-          (should (= (length pilish-speak-queue) 0)))
+          (should (= (length pilish-speak-queue) 0))
+          (pilish-speak--observer proc (list :type "compaction_end"
+                                             :reason "threshold"
+                                             :aborted :false))
+          (pilish-speak-tests--drain)
+          (should (string-search "I'm back"
+                                 (pilish-speak-tests--heard))))
+      (delete-process proc))))
+
+(ert-deftest pilish-speak-compaction-abort-stays-silent ()
+  "An aborted compaction means the user already moved on."
+  (let ((proc (pilish-speak-tests--proc "ps-cabort")))
+    (unwind-protect
+        (pilish-speak-tests--with-pipeline
+          (pilish-speak--observer proc (list :type "compaction_end"
+                                             :reason "manual"
+                                             :aborted t))
+          (pilish-speak-tests--drain)
+          (should (string-empty-p (pilish-speak-tests--heard))))
       (delete-process proc))))
 
 (provide 'pilish-speak-tests)
