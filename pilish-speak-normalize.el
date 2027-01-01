@@ -87,6 +87,14 @@ Rules, in priority order:
   about the setup\").  Text being quoted or reviewed is not the
   author's action or voice; do not perform it as theirs, and
   summarize reviewed text instead of reciting it.
+- Self-maintenance is invisible: recording findings, saving
+  notes, searching past sessions, task identifiers, copying files
+  between machines, and routine setup steps.  \"First let me check
+  the test helpers\" becomes nothing.  A search of notes, memory,
+  or past sessions that found nothing is silence; mention one only
+  if it found something used below.  Deleting these lines is never
+  a loss of substance or order.  Narrate a step only when its
+  outcome is still unknown and matters to the listener.
 - Keep the reply's order and substance.  Prose may be reworded for
   the ear, but facts, hedges, and emphasis must survive.  Never
   invent.
@@ -99,7 +107,8 @@ Rules, in priority order:
   familiar command, reading a file already named) unless the
   finding itself matters.
 - Expand units and abbreviations: 9s -> nine seconds, 3GB -> three
-  gigabytes, e.g. -> for example.  An identifier that is the
+  gigabytes, e.g. -> for example.  An acronym said as letters out
+  loud (SDK, REPL) stays as written.  An identifier that is the
   subject gets said as a human would: stderr -> standard error,
   camelCase split.
 - Replace each em-dash with a comma or period; the voice will not
