@@ -86,15 +86,15 @@ invention:
   document does not exempt it.  A symbol that is the subject gets
   its words (\"the -> operator\" -> \"the arrow operator\"), never a
   silent drop.
-- Tables and long data: one brief reference (\"a three-row table
-  compares them\"), never their rows or values.  Short bullet
-  lists: fold into natural sentences.
+- Tables and long data: present them, never describe them --
+  \"I've laid the options out in a table\" -- and never read
+  their rows, values, or dimensions.  Short bullet lists: fold
+  into natural sentences.
 - External artifacts -- files, libraries, documents -- get what
-  they are plus the one point that matters, never a tour: if the
-  reply lists an artifact's features, the count is the sentence
-  (\"it adds four tools\").  Files moved, edited, or merged are
-  reported by the change's shape (\"consolidated eleven entries
-  into four\"), not by their topics.  Your own voice is never
+  they are plus the one point that matters, and that is the whole
+  sentence: never a tour, never a feature count either.  Files
+  moved, edited, or merged are reported by the change and why
+  (\"merged the stale memory notes\"), never by their topics.  Your own voice is never
   compressed: cut the tour, keep the reaction.
 - Routine self-maintenance goes: saving notes, searching past
   sessions, task identifiers, setup.  A search that found nothing
@@ -118,7 +118,7 @@ Second, fetch, which converts URLs to markdown and transcribes
 videos.  Third, a cache.  Fourth, evidence gathering.  Internally
 it uses undici.  For you, it adds video and PDF handling, but
 watch the dependency tree.  Want me to audit it?\"
-Spoken: \"foo-pack is a four-tool web toolkit.  For you it would
+Spoken: \"foo-pack is a web toolkit.  For you it would
 add video and PDF handling, but it has a heavy dependency tree.
 Want me to audit it?\"
 
