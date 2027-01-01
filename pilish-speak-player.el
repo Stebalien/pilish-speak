@@ -114,8 +114,16 @@ Must exceed libavformat's 5 s analyzeduration window by a margin.")
 
 (defconst pilish-speak-player--close-margin-seconds 1.5
   "Extra time past the predicted audio end before closing the stream.
-Covers mpv's startup (detect, seek, device open) and the audio
-output buffer, which runs about a second ahead of the clock.")
+Covers scheduling slop and the audio output buffer, which runs a
+fraction of a second ahead of the clock.")
+
+(defconst pilish-speak-player--startup-lag-ms 1500
+  "Delay from spawning mpv to it actually consuming audio.
+Format probing (the start pad exists to feed it), the seek, and
+opening the output device all happen BEFORE playback's byte clock
+starts.  A playhead model anchored at the spawn under-reports what
+the stream still owes by this much, and closing on that model
+clips the end (observed: the last words vanished).")
 
 (defconst pilish-speak-player--wav-header
   ;; 44-byte RIFF/WAVE header, both size fields 0xFFFFFFFF: streamed
@@ -341,29 +349,37 @@ once, then concatenated PCM."
             nil)))))
 
 (defun pilish-speak-player--close-stream ()
-  "Close the stream gracefully: trailing silence, then EOF.
-The silence lets the device drain audibly-empty audio instead of
-dropping the tail of the last sentence."
+  "Close the stream: trailing silence, brief grace, then kill.
+EOF was tried and REJECTED (measured): mpv takes stdin EOF as the
+end of the stream and exits while its buffer still holds audio --
+it dropped seconds of tail in a headless test.  Killing is safe
+only once playback has actually finished, and the playhead model
+(with its startup lag) is what times that; a stream whose bytes
+all played has nothing left to clip."
   (when pilish-speak-player--close-timer
     (cancel-timer pilish-speak-player--close-timer)
     (setq pilish-speak-player--close-timer nil))
   (when-let* ((proc pilish-speak-player--stream)
               ((process-live-p proc)))
-    (ignore-errors
-      (process-send-string proc
-                           (pilish-speak-player--silence
-                            pilish-speak-player--tail-silence-ms))
-      (process-send-eof proc))))
+    (when (> pilish-speak-player--stream-bytes 0)
+      (ignore-errors
+        (process-send-string proc
+                             (pilish-speak-player--silence
+                              pilish-speak-player--tail-silence-ms))))
+    (sleep-for 0.2)
+    (delete-process proc)))
 
 (defun pilish-speak-player--playhead-margin ()
   "Seconds of written audio the stream still owes the listener.
 PCM is exactly 48000 byte/s, so bytes written convert mechanically
-into the audio timeline.  mpv skips the start pad instantly (seek)
-and then plays in real time, so the consumed amount is elapsed time
-since startup; both offsets are folded into the close margin."
+into the audio timeline.  mpv skips the start pad instantly (seek),
+then plays in real time from a point `pilish-speak-player--startup-lag-ms'
+after the spawn: bytes written during that lag have not been
+consumed, so the lag is owed like any other byte."
   (- (/ (float pilish-speak-player--stream-bytes)
         (* 2.0 pilish-speak-player--sample-rate))
      (/ (float pilish-speak-player--start-pad-ms) 1000.0)
+     (/ (float pilish-speak-player--startup-lag-ms) 1000.0)
      (- (float-time) pilish-speak-player--stream-start)))
 
 (defun pilish-speak-player--arm-close ()
