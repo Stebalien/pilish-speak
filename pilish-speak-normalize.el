@@ -229,63 +229,67 @@ survive noise from the server."
 ;;;; Chat streaming.
 
 (defun pilish-speak-normalize--chat (system message on-chunk on-done
-                                            &optional session)
+                                     &optional session)
   "Stream a chat completion: SYSTEM then MESSAGE, deltas to ON-CHUNK.
 ON-DONE runs exactly once as (ON-DONE SUCCESSP); SUCCESSP nil means
 nothing arrived.  SESSION tags the request for
 `pilish-speak-normalize-reset'.  Thinking is disabled: hidden
 reasoning doubles latency and burns the token budget."
-  (let* ((state (cons nil "")) ; saw-content . unconsumed tail
+  (let* ((state (cons nil ""))                ; saw-content . unconsumed tail
          (proc
-         (make-process
-          :name "pilish-speak-normalize"
-          :noquery t
-          :command (list "curl" "--silent" "--show-error" "--fail"
-                         "--max-time"
-                         (number-to-string pilish-speak-normalize-timeout)
-                         (pilish-speak-provider-endpoint "chat/completions")
-                         "--header" "Content-Type: application/json"
-                         "--data"
-                         (json-encode
-                          `((model . ,pilish-speak-normalize-model)
-                            (messages . ,(vector
-                                          (list :role "system"
-                                                :content system)
-                                          (list :role "user"
-                                                :content message)))
-                            (thinking . (:type "disabled"))
-                            (stream . t)
-                            (temperature . 0)
-                            (max_tokens . 4096))))
-          :filter
-          (lambda (_ text)
-            (setcdr state (concat (cdr state) text))
-            (let ((tail (cdr state))
-                  (end nil))
-              (while (setq end (string-search "\n" tail))
-                (pilish-speak-normalize--sse-line
-                 (string-trim-right (substring tail 0 end))
-                 (lambda (chunk)
-                   (setcar state t)
-                   (funcall on-chunk chunk)))
-                (setq tail (substring tail (1+ end))))
-              (setcdr state tail)))
-          :sentinel
-          (lambda (proc _event)
-            (when (memq (process-status proc) '(exit signal))
-              (setq pilish-speak-normalize--processes
-                    (delq (assq proc pilish-speak-normalize--processes)
-                          pilish-speak-normalize--processes))
-              ;; A cleared request stays silent: its callbacks would
-              ;; speak into a queue the user already emptied.
-              (unless (process-get proc 'pilish-speak-abort)
-                (when (> (length (string-trim (cdr state))) 0)
-                  (pilish-speak-normalize--sse-line
-                   (string-trim-right (cdr state))
-                   (lambda (chunk)
-                     (setcar state t)
-                     (funcall on-chunk chunk))))
-                (funcall on-done (and (car state) t))))))))
+          (make-process
+           :name "pilish-speak-normalize"
+           :noquery t
+           :command
+           (list "curl" "--silent" "--show-error" "--fail"
+                 "--max-time"
+                 (number-to-string pilish-speak-normalize-timeout)
+                 (pilish-speak-provider-endpoint "chat/completions")
+                 "--header" "Content-Type: application/json"
+                 "--data"
+                 (json-encode
+                  `((model . ,pilish-speak-normalize-model)
+                    (messages . ,(vector
+                                  (list :role "system"
+                                        :content system)
+                                  (list :role "user"
+                                        :content message)))
+                    (thinking . (:type "disabled"))
+                    (stream . t)
+                    (temperature . 0)
+                    (max_tokens . 4096))))
+           :sentinel
+           (lambda (proc _event)
+             (when (memq (process-status proc) '(exit signal))
+               (setq pilish-speak-normalize--processes
+                     (delq (assq proc pilish-speak-normalize--processes)
+                           pilish-speak-normalize--processes))
+               ;; A cleared request stays silent: its callbacks would
+               ;; speak into a queue the user already emptied.
+               (unless (process-get proc 'pilish-speak-abort)
+                 (when (> (length (string-trim (cdr state))) 0)
+                   (pilish-speak-normalize--sse-line
+                    (string-trim-right (cdr state))
+                    (lambda (chunk)
+                      (setcar state t)
+                      (funcall on-chunk chunk))))
+                 (funcall on-done (and (car state) t))))))))
+    ;; make-process has no :filter keyword (it signals
+    ;; wrong-type-argument); the SSE filter attaches after creation.
+    (set-process-filter
+     proc
+     (lambda (_ text)
+       (setcdr state (concat (cdr state) text))
+       (let ((tail (cdr state))
+             (end nil))
+         (while (setq end (string-search "\n" tail))
+           (pilish-speak-normalize--sse-line
+            (string-trim-right (substring tail 0 end))
+            (lambda (chunk)
+              (setcar state t)
+              (funcall on-chunk chunk)))
+           (setq tail (substring tail (1+ end))))
+         (setcdr state tail))))
     (push (list proc session) pilish-speak-normalize--processes)
     proc))
 

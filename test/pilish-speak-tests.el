@@ -641,10 +641,22 @@ would hang the pump.  BUF is released, never orphaned."
                 (should (eq done-val nil))
                 (should-not (buffer-live-p buf)))))
         (pilish-speak-player-stop)
-        (when pilish-speak-player--idle-timer
-          (cancel-timer pilish-speak-player--idle-timer)
-          (setq pilish-speak-player--idle-timer nil))
+        (when pilish-speak-player--close-timer
+          (cancel-timer pilish-speak-player--close-timer)
+          (setq pilish-speak-player--close-timer nil))
         (when (buffer-live-p buf) (kill-buffer buf))))))
+
+(ert-deftest pilish-speak-mpv-args-seek-past-start-pad ()
+  "The player must launch with the seek that makes the start pad
+inaudible: --start at the pad boundary, forward-seekable allowed
+(a pipe is not seekable on its own)."
+  (let* ((argv (pilish-speak-player--mpv-command))
+         (start (cl-loop for a in argv
+                         when (string-prefix-p "--start=" a)
+                         return (string-to-number (substring a 8)))))
+    (should start)
+    (should (= start (/ (float pilish-speak-player--start-pad-ms) 1000.0)))
+    (should (member "--force-seekable=yes" argv))))
 
 (ert-deftest pilish-speak-stream-blocks-dbus ()
   "The player process must never reach the session bus: an injected
@@ -675,15 +687,16 @@ the TTS stream as a media source."
                 (unless seen (accept-process-output nil 0.02)))
               (should (equal "/dev/null" seen))))
         (pilish-speak-player-stop)
-        (when pilish-speak-player--idle-timer
-          (cancel-timer pilish-speak-player--idle-timer)
-          (setq pilish-speak-player--idle-timer nil))
+        (when pilish-speak-player--close-timer
+          (cancel-timer pilish-speak-player--close-timer)
+          (setq pilish-speak-player--close-timer nil))
         (delete-file envfile)))))
 
 (ert-deftest pilish-speak-stream-pads-and-reuses-process ()
-  "One stream serves both entries: header once, lead/gap silence in
-the exact sizes, no second player process.  The pads are what stop
-the first and last words of a reply from being clipped."
+  "One stream serves both entries: header once, start-pad + lead +
+gap silence in the exact sizes, no second player process.  The
+start pad feeds libavformat's detection window (the player seeks
+past it); lead and gap stop words from clipping."
   (skip-unless (executable-find "sh"))
   (let* ((out (make-temp-file "ps-stream"))
          (done-count 0)
@@ -714,27 +727,31 @@ the first and last words of a reply from being clipped."
                             (set-buffer-multibyte nil)
                             (insert-file-contents-literally out)
                             (buffer-string)))
+                   (start-pad (* 48 pilish-speak-player--start-pad-ms))
                    (lead (* 48 pilish-speak-player--lead-silence-ms))
                    (gap (* 48 pilish-speak-player--gap-silence-ms))
                    (tail (* 48 pilish-speak-player--tail-silence-ms)))
-                            (should (equal "RIFF" (substring bytes 0 4)))
+              (should (equal "RIFF" (substring bytes 0 4)))
               ;; Exactly one header: the same process served both.
               (should-not (string-search "RIFF" bytes 1))
-              ;; Lead pad is silent, then entry one at its exact offset.
-              (should (equal (make-string lead 0) (substring bytes 44 (+ 44 lead))))
-              (should (equal "AAAA" (substring bytes (+ 44 lead)
-                                               (+ 44 lead 4))))
+              ;; Start pad then lead are silent, then entry one at its
+              ;; exact offset -- the seek boundary is pad-end.
+              (should (equal (make-string (+ start-pad lead) 0)
+                             (substring bytes 44 (+ 44 start-pad lead))))
+              (should (equal "AAAA" (substring bytes (+ 44 start-pad lead)
+                                               (+ 44 start-pad lead 4))))
               (should (equal (make-string gap 0)
-                             (substring bytes (+ 44 lead 4)
-                                        (+ 44 lead 4 gap))))
-              (should (equal "BBBB" (substring bytes (+ 44 lead 4 gap)
-                                               (+ 44 lead 4 gap 4))))
+                             (substring bytes (+ 44 start-pad lead 4)
+                                        (+ 44 start-pad lead 4 gap))))
+              (should (equal "BBBB" (substring bytes (+ 44 start-pad lead 4 gap)
+                                               (+ 44 start-pad lead 4 gap 4))))
               ;; Close appended the trailing drain pad, nothing else.
-              (should (equal (+ 44 lead 4 gap 4 tail) (length bytes)))))
+              (should (equal (+ 44 start-pad lead 4 gap 4 tail)
+                             (length bytes)))))
         (pilish-speak-player-stop)
-        (when pilish-speak-player--idle-timer
-          (cancel-timer pilish-speak-player--idle-timer)
-          (setq pilish-speak-player--idle-timer nil))
+        (when pilish-speak-player--close-timer
+          (cancel-timer pilish-speak-player--close-timer)
+          (setq pilish-speak-player--close-timer nil))
         (delete-file out)))))
 
 

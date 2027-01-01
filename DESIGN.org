@@ -266,18 +266,41 @@ spoken in the assistant's voice.
 - Never ~sh -c "curl ... | mpv -"~: ~delete-process~ would signal the shell
   and orphan a playing mpv/curl, breaking both silence and failure detection.
 - Flow: async curl (binary, pipe) streams ~pcm~ into a SHARED stdin of one
-  ~(mpv --no-config --no-terminal -)~ per burst.  The stream carries a
-  self-written 44-byte WAV header (24 kHz mono 16-bit, sizes 0xFFFFFFFF)
-  once, then entries appended with silence pads: lead 400ms, inter-entry
-  gap 300ms, trailing 500ms appended only on graceful close (idle timer or
-  ~stop~).  The pads are the point: a fresh stream clips its first words
-  while the output device spins up, and killing a process clips its last
-  words as the buffer is dropped — per-sentence mpv instances did both,
-  every sentence.  Kill = ~delete-process~ on mpv → silence ≤100ms.
+  ~(mpv --no-config --no-terminal --log-file=/dev/stderr
+  --force-seekable=yes --start=6.0 -)~ per burst.  The stream carries a
+  self-written 44-byte WAV header (24 kHz mono 16-bit, sizes 0xFFFFFFFF),
+  then a 6s SILENCE START PAD, then entries appended with silence pads:
+  lead 400ms, inter-entry gap 300ms, trailing 500ms appended only on
+  graceful close (~stop~ or the playhead timer).
+- The start pad exists because libavformat detection BLOCKS reading its
+  ~analyzeduration~ window (5s of audio) from the front of the stream:
+  a short entry on a kept-open pipe (a two-second announcement) never
+  fills it, and mpv waits for EOF — measured, 45s of silence before
+  "I'm back." played.  The pad feeds detection the moment it is
+  buffered, and ~--start~ (with ~--force-seekable~; a pipe is not
+  seekable) skips it: mpv parks at the boundary and plays audio the
+  instant its bytes arrive.  Raw ~s16le~ demuxing was tested and
+  rejected: its forced seek hangs, and underruns never resume.
+- Close at the PLAYHEAD, not an idle timeout: PCM is exactly 48000 B/s,
+  so bytes written minus elapsed time is what the stream still owes.
+  When it owes nothing plus a 1.5s margin, close gracefully (trailing
+  silence + EOF): the device is released ~2s after the last word, an
+  underrun never happens, and no entry waits on a fixed timer.  A stalled
+  fetch past the playhead closes too — mpv does not reliably resume after
+  an underrun, and the pump's error recovery handles the failed entry.
+  The old fixed 45s idle timer was wrong in both directions: it stranded
+  short entries and held the device through long ones.
+- The pads are the point: a fresh stream clips its first words while the
+  output device spins up, and killing a process clips its last words as
+  the buffer is dropped — per-sentence mpv instances did both, every
+  sentence.  Kill = ~delete-process~ on mpv → silence ≤100ms.
   Cancel mid-fetch = kill the fetch process.
 - DONE fires when an entry's bytes are WRITTEN, not played; playback runs
   ahead of the pump.  No mixing — every entry is appended, in order — and
   a written entry is never retracted, so retraction risk is unchanged.
+- ~--no-terminal~ is mandatory (stdin carries audio, not keystrokes) but
+  silences mpv's log entirely; ~--log-file=/dev/stderr~ reopens the very
+  pipe the stderr buffer reads.
 - Adoption (prefetched entry plays): a finished fetch writes from its
   buffer; an in-flight one is followed byte-wise, then completed from the
   buffer at its sentinel.  A fetch that died BEFORE adoption completes
