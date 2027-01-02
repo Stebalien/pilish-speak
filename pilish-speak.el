@@ -73,7 +73,10 @@ think, want.
 
 Never perform the speech act from outside: no \"I explain that\",
 \"I then compare\", \"this reply covers\".  Explain, compare,
-recommend -- directly.  And never cut a claim just because it
+recommend -- directly.  When a reply opens by naming
+its session (\"In the xyz session, ...\"), keep that
+opening: it is how the listener knows which
+conversation speaks.  Never invent one otherwise.  And never cut a claim just because it
 talks about your own work: status, findings, decisions, and
 warnings are substance even when they sound procedural.
 
@@ -213,8 +216,19 @@ overrides it."
 ;;;; Event observer (observe-only: always returns nil).
 
 (defun pilish-speak--say (proc text)
-  "Say canned TEXT (already speakable) on PROC's session."
-  (elsay-say (elsay-clean text) :session (pilish-speak--session proc)))
+  "Say canned TEXT now, WITHOUT taking the floor.
+Status announcements are short, and a status that waits a minute
+for another chat's turn is stale news; it interrupts, and the
+floor holder names itself again afterwards.  With two or more
+spoken chats live, the announcement says which session it comes
+from."
+  (let* ((session (pilish-speak--session proc))
+         (label (and (>= (pilish-speak--enabled-count) 2)
+                     (pilish-speak--session-label session))))
+    (elsay-say (if label (format "In the %s session, %s"
+                                 label (elsay-clean text))
+                 (elsay-clean text))
+               :session session)))
 
 (defun pilish-speak--observer (proc event)
   "Observe EVENT from PROC.  Never consumes."
@@ -226,7 +240,7 @@ overrides it."
             ("message_end"
              (pilish-speak--message-end proc session event))
             ((or "error" "auto_retry_start")
-             (elsay-stop session)
+             (pilish-speak--clear session)
              (when (equal (plist-get event :type) "auto_retry_start")
                (pilish-speak--say proc "Retrying.")))
             ("compaction_start"
@@ -250,7 +264,7 @@ overrides it."
              ;; JSON false arrives as :false, which is TRUTHY in
              ;; Elisp; only an explicit t means the reply was aborted.
              (when (eq t (plist-get event :aborted))
-               (elsay-stop session))))))
+               (pilish-speak--clear session))))))
     ;; Observer errors must never break pilish's display path.
     (error (display-warning 'pilish-speak
                             (format "observer error: %S" err))))
@@ -266,7 +280,7 @@ overrides it."
       ;; skip of the PREVIOUS turn must not swallow the reply to
       ;; what was just sent.
       (process-put proc 'pilish-speak-skip nil)
-      (elsay-stop session))
+      (pilish-speak--clear session))
      ((equal role "assistant")
       ;; A reply the user cut off is stale the moment it ends: its
       ;; partial text narrates a thought already abandoned.  (A skip
@@ -285,9 +299,7 @@ overrides it."
           ;; keeps code out of the voice when the rewriter fails.
           (let ((text (string-join (nreverse parts) "\n\n")))
             (when (> (length (string-trim text)) 0)
-              (elsay-narrate text pilish-speak--prompt
-                             :session session
-                             :fallback #'pilish-speak--reference-code)))))))
+              (pilish-speak--turn session text)))))))
      ;; Any other role (toolResult, ...) is machine traffic, never
      ;; narration: its text blocks are file contents and command
      ;; output, and speaking them reads the world aloud as if the
@@ -299,10 +311,173 @@ overrides it."
 (defun pilish-speak--exit-fn (proc _response)
   "Tear down speech for dying PROC."
   (when-let* ((s (process-get proc 'pilish-speak-session)))
-    (elsay-stop s)
     (setq pilish-speak--sessions
           (cl-loop for pair in pilish-speak--sessions
-                   unless (eq (car pair) s) collect pair))))
+                   unless (eq (car pair) s) collect pair))
+    (pilish-speak--clear s)))
+
+;;;; Floor: one spoken turn at a time across sessions.
+
+(defcustom pilish-speak-naming-gap 60
+  "Seconds of spoken silence after which a turn names its session.
+Naming happens only when two or more chats have speech enabled; with
+one spoken chat a name is noise.  A switch of speaker names itself
+regardless of this gap."
+  :type 'number
+  :group 'pilish-speak)
+
+(defvar pilish-speak--floor-active nil
+  "The session holding the speaking floor, or nil.")
+
+(defvar pilish-speak--floor-pending nil
+  "FIFO of (SESSION . JOB) pairs waiting for the floor.")
+
+(defvar pilish-speak--floor-jobs nil
+  "Live rewrite jobs of the floor holder; each removed by its ON-DONE.
+A cancelled rewrite never calls back, so clearing a session must
+clear its jobs too -- or the floor is lost forever.")
+
+(defvar pilish-speak--floor-timer nil)
+
+(defvar pilish-speak--floor-heard nil
+  "Non-nil once the floor holder actually produced audio.")
+
+(defvar pilish-speak--last-speaker nil
+  "Last session whose speech the listener heard; drives naming.")
+
+(defvar pilish-speak--last-sound-time 0.0
+  "When audio was last observed anywhere; drives the naming gap.")
+
+(defun pilish-speak--session-proc (session)
+  "The process owning SESSION, via the registry."
+  (cl-loop for pair in pilish-speak--sessions
+           when (eq (car pair) session) return (cdr pair)))
+
+(defun pilish-speak--session-label (session)
+  "The conversation title spoken when SESSION must name itself.
+Nil means no name and no naming: reading a buffer name aloud
+(punctuation and all) is worse than an unnamed turn.  Read live at
+turn start, so a rename takes effect immediately."
+  (when-let* ((proc (pilish-speak--session-proc session))
+              (chat (pilish-speak--chat-buffer proc)))
+    (and (fboundp 'pilish-session-title)
+         (condition-case nil (pilish-session-title chat) (error nil)))))
+
+(defun pilish-speak--enabled-count ()
+  "Count of live pi chats with speech enabled."
+  (cl-loop for pair in pilish-speak--sessions
+           when (and (process-live-p (cdr pair))
+                     (pilish-speak--chat-enabled-p (cdr pair)))
+           count t))
+
+(defun pilish-speak--session-silent-p (session)
+  "True when SESSION has nothing queued and nothing playing.
+Reads elsay's session state read-only: elsay offers no drain
+callback, and an arbiter must not require one."
+  (and (not (elsay-session-playing session))
+       (not (elsay-session-queue session))))
+
+(defun pilish-speak--should-name-p (session)
+  "Whether a turn by SESSION should open by naming its conversation."
+  (and (>= (pilish-speak--enabled-count) 2)
+       (pilish-speak--session-label session)
+       (or (null pilish-speak--last-speaker)
+           (not (eq session pilish-speak--last-speaker))
+           (> (- (float-time) pilish-speak--last-sound-time)
+              pilish-speak-naming-gap))))
+
+(defun pilish-speak--floor-request (session job)
+  "Give SESSION a spoken turn running (JOB NAMEP) when the floor frees.
+A session already on the floor keeps it: a follow-up message queues
+behind its own audio, never behind another chat's turn."
+  (cond
+   ((null pilish-speak--floor-active)
+    (pilish-speak--floor-grant session job))
+   ((eq pilish-speak--floor-active session)
+    (funcall job (pilish-speak--should-name-p session)))
+   (t
+    (setq pilish-speak--floor-pending
+          (append pilish-speak--floor-pending (list (cons session job)))))))
+
+(defun pilish-speak--floor-grant (session job)
+  (setq pilish-speak--floor-active session
+        pilish-speak--floor-jobs nil
+        pilish-speak--floor-heard nil)
+  (unless pilish-speak--floor-timer
+    (setq pilish-speak--floor-timer
+          (run-with-timer 0.3 0.3 #'pilish-speak--floor-check)))
+  (funcall job (pilish-speak--should-name-p session)))
+
+(defun pilish-speak--floor-check (&optional timer)
+  "Release the floor when its holder ran out of audio AND rewrites.
+The rewrite-done half matters: a granted turn fetches for seconds
+before its first chunk queues, and releasing on silence alone would
+hand the floor away mid-warmup.  A held turn whose rewrite was
+cancelled has no jobs left and releases at the same moment its
+audio stops."
+  (let ((session pilish-speak--floor-active))
+    (cond
+     ((null session)
+      (if (timerp timer) (cancel-timer timer))
+      (when (eq pilish-speak--floor-timer timer)
+        (setq pilish-speak--floor-timer nil)))
+     ((pilish-speak--session-silent-p session)
+      (when (or pilish-speak--floor-heard
+                (null pilish-speak--floor-jobs))
+        (when pilish-speak--floor-heard
+          (setq pilish-speak--last-speaker session
+                pilish-speak--last-sound-time (float-time)))
+        (setq pilish-speak--floor-active nil)
+        (pilish-speak--floor-pump)))
+     (t
+      ;; Audio live: the floor is earned, and the naming-gap clock
+      ;; measures silence, not wall time.
+      (setq pilish-speak--floor-heard t
+            pilish-speak--last-sound-time (float-time))))))
+
+(defun pilish-speak--floor-pump ()
+  (if-let* ((entry (pop pilish-speak--floor-pending)))
+      (pilish-speak--floor-grant (car entry) (cdr entry))
+    (when pilish-speak--floor-timer
+      (cancel-timer pilish-speak--floor-timer)
+      (setq pilish-speak--floor-timer nil))))
+
+(defun pilish-speak--clear (session)
+  "Stop SESSION and give up its floor and queued turns at once.
+Both halves must be atomic: a cleared rewrite never calls back, so
+jobs left behind would pin the floor to a session that can no
+longer speak; pending turns for a session the user just interrupted
+are stale -- the reply they speak is already abandoned."
+  (elsay-stop session)
+  (setq pilish-speak--floor-pending
+        (cl-loop for entry in pilish-speak--floor-pending
+                 unless (eq (car entry) session) collect entry))
+  (when (eq pilish-speak--floor-active session)
+    (when pilish-speak--floor-heard
+      (setq pilish-speak--last-speaker session
+            pilish-speak--last-sound-time (float-time)))
+    (setq pilish-speak--floor-active nil
+          pilish-speak--floor-jobs nil)
+    (pilish-speak--floor-pump)))
+
+(defun pilish-speak--turn (session text)
+  "Request a spoken turn rendering TEXT on SESSION."
+  (pilish-speak--floor-request
+   session
+   (lambda (name)
+     (let ((cell (cons :job nil))
+           (title (and name (pilish-speak--session-label session))))
+       (push cell pilish-speak--floor-jobs)
+       (elsay-narrate
+        ;; The name rides INTO the rewriter, not onto the speaker:
+        ;; the model blends the seam, spliced TTS chunks would click.
+        (if title (format "In the %s session, %s" title text) text)
+        pilish-speak--prompt
+        :session session
+        :fallback #'pilish-speak--reference-code
+        :on-done (lambda (_ok)
+                   (setq pilish-speak--floor-jobs
+                         (delq cell pilish-speak--floor-jobs))))))))
 
 (defun pilish-speak--proc-here ()
   "The live pi process owned by the current buffer, or nil."
@@ -328,12 +503,20 @@ replaced leaves no buffer pointing at it."
         (setq pilish-speak--sessions
               (cl-loop for pair in pilish-speak--sessions
                        when (process-live-p (cdr pair)) collect pair))
+        ;; "Everything" includes turns waiting to speak, and the
+        ;; floor gives up without pumping: shut up means shut up.
+        (setq pilish-speak--floor-pending nil
+              pilish-speak--floor-jobs nil
+              pilish-speak--floor-active nil)
+        (when pilish-speak--floor-timer
+          (cancel-timer pilish-speak--floor-timer)
+          (setq pilish-speak--floor-timer nil))
         (dolist (pair pilish-speak--sessions)
           (elsay-stop (car pair))))
     (let ((proc (pilish-speak--proc-here)))
       (unless proc
         (user-error "No pi session in this buffer"))
-      (elsay-stop (pilish-speak--session proc)))))
+      (pilish-speak--clear (pilish-speak--session proc)))))
 
 ;;;###autoload
 (defun pilish-speak-skip ()
@@ -349,7 +532,9 @@ says so instead of guessing a chat."
     (unless proc
       (user-error "No pi session in this buffer"))
     (process-put proc 'pilish-speak-skip t)
-    (elsay-stop (pilish-speak--session proc))))
+    ;; Clear, not stop: a skipped reply must also give up the floor
+    ;; and drop any turn still queued behind it.
+    (pilish-speak--clear (pilish-speak--session proc))))
 
 (define-minor-mode pilish-speak-mode
   "Speak Pi replies in this pilish chat buffer.
@@ -366,7 +551,7 @@ shared RPC hooks stay installed while any buffer enables the mode."
                (processp pilish--process))
       (when-let* ((s (process-get pilish--process
                                   'pilish-speak-session)))
-        (elsay-stop s)))
+        (pilish-speak--clear s)))
     (unless (pilish-speak--any-enabled-p)
       (remove-hook 'pilish-process-event-functions #'pilish-speak--observer)
       (remove-hook 'pilish-process-exit-functions #'pilish-speak--exit-fn))))

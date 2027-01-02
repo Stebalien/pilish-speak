@@ -59,8 +59,15 @@ covers every chat buffer.
 - *Failure:* if the rewriter produces nothing, the original is spoken
   with fenced code replaced by "Code is below." -- rewriting may
   delay or degrade speech, never remove it, and never spellread code.
-- *Two chats:* each pi session owns an elsay session; they queue and
-  stop independently (their audio mixes at the sound server).
+- *Two chats:* each pi session owns an elsay session, and a floor
+  arbiter gives the voice to one spoken turn at a time: a reply that
+  lands while another chat talks waits for that whole turn (its own
+  follow-up messages keep the floor; a new send drops the stale
+  queued turn).  On a switch of speaker -- or after a minute of
+  spoken silence -- the turn opens ~In the <title> session, ...~,
+  the name riding into the rewriter so the seam is prose, not a
+  splice.  Titles are pi's live conversation titles; unnamed chats
+  go unnamed.  ~pilish-speak-naming-gap~ tunes the gap.
 - *The prompt:* ~pilish-speak--prompt~ is tuned against real replies,
   not vibes; the loop is
   =.agents/skills/audit-rewriter-prompt/SKILL.md= (sample incidents ->

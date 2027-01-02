@@ -483,6 +483,37 @@ test/pilish-speak-tests.el  (batch ert; stubs elsay's entry points)
 - Requires: Emacs 30.1+, pilish, [[file:../elsay/README.org][elsay]].
 - Non-interactive tests need no server, no mpv, and no grammar.
 
+* 13. Multi-session floor  [done]
+
+One voice across concurrent chats (pilish-speak owns this; elsay
+stays policy-free):
+
+- *Floor:* granted at ~message_end~; released when the holder's
+  audio drains AND its rewrite jobs are complete -- releasing on
+  silence alone hands the floor away during the rewrite fetch,
+  before the holder's first chunk exists.  Same-session follow-ups
+  keep the floor (a tool-loop turn stays one voice, not
+  interleaved).
+- *Staleness:* a queued turn is dropped (not delayed) when its
+  session sends, skips, mutes, or dies: the reply it would speak is
+  abandoned news by then.  A cleared rewrite never calls back, so
+  clearing a session must clear its floor jobs in the same motion
+  or the floor is pinned to a corpse.
+- *Naming:* switches of speaker, and any turn after
+  ~pilish-speak-naming-gap~ seconds of spoken silence (not wall
+  time), open with "In the <title> session, ...".  The prefix goes
+  INTO ~elsay-narrate'~s text, so the rewriter blends it; splicing
+  pre-rendered TTS chunks would click.  Title = pi's live
+  conversation title (~pilish-session-title~); no title, no name --
+  reading a buffer name aloud is worse than an unnamed turn.
+  Single spoken chat: never names (count includes only live,
+  enabled sessions).
+- *Announcements* (compaction, retry) bypass the floor: status that
+  waits a minute is stale news; they interrupt and carry the same
+  prefix when several chats are spoken.
+- *Stop all* kills pending turns and the floor without pumping:
+  shut up means shut up.
+
 * 12. Open questions
 
 - [done] response_format measured: PCM streams, wav does not (§6.2).
