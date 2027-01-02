@@ -20,7 +20,10 @@ narration.  Compaction gets announced ("I'm compacting my context");
 a finished one gets its "I'm back."
 
 Turn a chat's voice off and its queued speech dies with it; other
-chats keep talking.  ~M-x pilish-speak-stop~ silences every chat.
+chats keep talking.  ~M-x pilish-speak-stop~ clears the current
+chat's audio (prefix arg: every chat); ~M-x pilish-speak-skip~ drops
+the current reply entirely -- mid-generation, mid-rewrite, or during
+playback -- and resumes with the reply to your next message.
 
 * Requirements
 

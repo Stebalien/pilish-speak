@@ -286,20 +286,40 @@ stopReason is `aborted' and no skip was needed to kill it."
 
 ;;;; Stop.
 
-(ert-deftest pilish-speak-stop-reaches-orphaned-sessions ()
-  "Stop iterates the session registry: a process no buffer points
-at (pilish replaced it) is exactly the one still talking."
+(ert-deftest pilish-speak-stop-all-reaches-orphaned-sessions ()
+  "Stop with a prefix arg iterates the session registry: a process
+no buffer points at (pilish replaced it) is exactly the one still
+talking.  And STOP does not skip: the reply still landing speaks --
+swallowing a turn is `pilish-speak-skip's job."
   (let ((proc (pilish-speak-tests--proc "ps-orphan")))
     (unwind-protect
         (pilish-speak-tests--with-elsay
           (let ((session (pilish-speak--session proc))) ; no buffer at all
-            (pilish-speak-stop)
+            (pilish-speak-stop t)
             (should (member session pilish-speak-tests--stopped))
-            ;; Stop keeps its silence: the reply still landing must
-            ;; not resurrect the voice.
-            (pilish-speak-tests--message-end proc "Aftermath.")
-            (should-not pilish-speak-tests--narrated)))
+            (pilish-speak-tests--message-end proc "Next reply lands.")
+            (should (member "Next reply lands."
+                            (pilish-speak-tests--narrations)))))
       (delete-process proc))))
+
+(ert-deftest pilish-speak-stop-clears-only-its-own-chat ()
+  "Plain stop acts on the current buffer's chat; another chat's
+session is untouched.  Without a pi process at point it errors."
+  (let* ((c1 (pilish-speak-tests--chat "ps-s1"))
+         (c2 (pilish-speak-tests--chat "ps-s2")))
+    (unwind-protect
+        (pilish-speak-tests--with-elsay
+          (with-current-buffer (car c1)
+            (pilish-speak-stop)
+            (should (equal (list (pilish-speak--session (cdr c1)))
+                           pilish-speak-tests--stopped)))
+          (with-temp-buffer
+            (should-error (call-interactively #'pilish-speak-stop)
+                          :type 'user-error)))
+      (kill-buffer (car c1))
+      (kill-buffer (car c2))
+      (delete-process (cdr c1))
+      (delete-process (cdr c2)))))
 
 (ert-deftest pilish-speak-reference-code-drops-fences ()
   "The narrate FALLBACK transform keeps code out of the voice when

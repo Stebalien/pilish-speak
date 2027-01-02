@@ -304,25 +304,36 @@ overrides it."
           (cl-loop for pair in pilish-speak--sessions
                    unless (eq (car pair) s) collect pair))))
 
-;;;###autoload
-(defun pilish-speak-stop ()
-  "Silence immediately: kill playback and drop everything queued
-for every pi chat.
+(defun pilish-speak--proc-here ()
+  "The live pi process owned by the current buffer, or nil."
+  (and (local-variable-p 'pilish--process)
+       (processp pilish--process)
+       (process-live-p pilish--process)
+       pilish--process))
 
-Silence means NOW and STAYS: this also skips the replies still
-being generated, so a stop is not undone seconds later when those
-replies land."
-  (interactive)
-  ;; Prune dead registrations as we go: a process can die without
-  ;; its exit hook ever firing.
-  (setq pilish-speak--sessions
-        (cl-loop for pair in pilish-speak--sessions
-                 when (process-live-p (cdr pair)) collect pair))
-  (dolist (pair pilish-speak--sessions)
-    ;; Same staying-quiet contract as `pilish-speak-skip': replies
-    ;; still being generated must not resurrect the voice.
-    (process-put (cdr pair) 'pilish-speak-skip t)
-    (elsay-stop (car pair))))
+;;;###autoload
+(defun pilish-speak-stop (&optional all)
+  "Clear this chat's speech: kill playback, drop its queue.
+This reply only -- a reply still being generated will still speak
+when it lands; that is what `pilish-speak-skip' is for.
+
+With a prefix argument, stop EVERY pi chat instead: iterate the
+session registry, not the buffers, because a process pilish
+replaced leaves no buffer pointing at it."
+  (interactive "P")
+  (if all
+      (progn
+        ;; Prune as we go: a process can die without its exit hook
+        ;; ever firing.
+        (setq pilish-speak--sessions
+              (cl-loop for pair in pilish-speak--sessions
+                       when (process-live-p (cdr pair)) collect pair))
+        (dolist (pair pilish-speak--sessions)
+          (elsay-stop (car pair))))
+    (let ((proc (pilish-speak--proc-here)))
+      (unless proc
+        (user-error "No pi session in this buffer"))
+      (elsay-stop (pilish-speak--session proc)))))
 
 ;;;###autoload
 (defun pilish-speak-skip ()
@@ -334,10 +345,7 @@ anywhere in the turn (mid-generation, mid-rewrite, or during
 playback) covers the whole turn.  With no pi process at point,
 says so instead of guessing a chat."
   (interactive)
-  (let ((proc (and (local-variable-p 'pilish--process)
-                   (processp pilish--process)
-                   (process-live-p pilish--process)
-                   pilish--process)))
+  (let ((proc (pilish-speak--proc-here)))
     (unless proc
       (user-error "No pi session in this buffer"))
     (process-put proc 'pilish-speak-skip t)
