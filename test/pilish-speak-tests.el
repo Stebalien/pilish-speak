@@ -65,6 +65,14 @@
                              :content (vector
                                        (list :type "text" :text text))))))
 
+(defun pilish-speak-tests--chat (name)
+  "A cons (BUFFER . PROC): chat buffer owning a live dummy process."
+  (let ((proc (pilish-speak-tests--proc name))
+        (chat (generate-new-buffer (format " *%s*" name))))
+    (with-current-buffer chat
+      (setq-local pilish--process proc))
+    (cons chat proc)))
+
 (defun pilish-speak-tests--narrations ()
   "Recorded narrated texts, oldest first."
   (mapcar #'car (reverse pilish-speak-tests--narrated)))
@@ -219,6 +227,79 @@ stops."
       (delete-process proc))))
 
 ;;;; Fallback.
+
+;;;; Skip.
+
+(ert-deftest pilish-speak-skip-silences-and-stays-silent ()
+  "Skip stops now AND swallows the rest of the turn: mid-turn
+message_ends stay quiet through several assistant messages, and
+speech resumes only with the next turn's reply."
+  (let* ((c+p (pilish-speak-tests--chat "ps-skip"))
+         (chat (car c+p)) (proc (cdr c+p)))
+    (unwind-protect
+        (pilish-speak-tests--with-elsay
+          (with-current-buffer chat (pilish-speak-skip))
+          (should (member (pilish-speak--session proc)
+                          pilish-speak-tests--stopped))
+          (pilish-speak-tests--message-end proc "Mid-turn words.")
+          (should-not pilish-speak-tests--narrated)
+          ;; Tool loop: another assistant message in the same turn.
+          (pilish-speak-tests--message-end proc "More of it.")
+          (should-not pilish-speak-tests--narrated)
+          ;; Turn over: next turn's reply is heard.
+          (pilish-speak--observer proc (list :type "agent_settled"
+                                             :aborted :false))
+          (pilish-speak--observer
+           proc (list :type "message_end"
+                      :message (list :role "user" :content "next")))
+          (pilish-speak-tests--message-end proc "Fresh reply.")
+          (should (member "Fresh reply."
+                          (pilish-speak-tests--narrations))))
+      (kill-buffer chat)
+      (delete-process proc))))
+
+(ert-deftest pilish-speak-skip-needs-a-session ()
+  "Skip from a buffer without pi says so; it never guesses a chat."
+  (with-temp-buffer
+    (should-error (call-interactively #'pilish-speak-skip)
+                  :type 'user-error)))
+
+(ert-deftest pilish-speak-aborted-reply-is-silent ()
+  "A reply the user cut off narrates an abandoned thought: its
+stopReason is `aborted' and no skip was needed to kill it."
+  (let ((proc (pilish-speak-tests--proc "ps-abort")))
+    (unwind-protect
+        (pilish-speak-tests--with-elsay
+          (pilish-speak--observer
+           proc (list :type "message_end"
+                      :message (list :role "assistant"
+                                     :stopReason "aborted"
+                                     :content (vector
+                                               (list :type "text"
+                                                     :text "Cut off.")))))
+          (should-not pilish-speak-tests--narrated)
+          ;; Absence of the field must not silence normal replies.
+          (pilish-speak-tests--message-end proc "Whole reply.")
+          (should (member "Whole reply."
+                          (pilish-speak-tests--narrations))))
+      (delete-process proc))))
+
+;;;; Stop.
+
+(ert-deftest pilish-speak-stop-reaches-orphaned-sessions ()
+  "Stop iterates the session registry: a process no buffer points
+at (pilish replaced it) is exactly the one still talking."
+  (let ((proc (pilish-speak-tests--proc "ps-orphan")))
+    (unwind-protect
+        (pilish-speak-tests--with-elsay
+          (let ((session (pilish-speak--session proc))) ; no buffer at all
+            (pilish-speak-stop)
+            (should (member session pilish-speak-tests--stopped))
+            ;; Stop keeps its silence: the reply still landing must
+            ;; not resurrect the voice.
+            (pilish-speak-tests--message-end proc "Aftermath.")
+            (should-not pilish-speak-tests--narrated)))
+      (delete-process proc))))
 
 (ert-deftest pilish-speak-reference-code-drops-fences ()
   "The narrate FALLBACK transform keeps code out of the voice when

@@ -43,6 +43,12 @@
 (defvar pilish-speak--session-counter 0
   "Counter naming pi speech sessions.")
 
+(defvar pilish-speak--sessions nil
+  "Live (session . process) pairs created by `pilish-speak--session'.
+`pilish-speak-stop' iterates THIS, not buffers: a process pilish
+replaced or orphaned leaves no buffer pointing at it, and a stop
+that scans buffers cannot reach the one session still talking.")
+
 (defun pilish-speak--session (proc)
   "The elsay session of PROC, minted once per process object.
 Process names collide and get reused: pilish renames processes on
@@ -56,6 +62,7 @@ vanishing speech when a second pilish session closed)."
                                     (1+ pilish-speak--session-counter))
                               (process-name proc)))))
         (process-put proc 'pilish-speak-session s)
+        (push (cons s proc) pilish-speak--sessions)
         s)))
 
 (defconst pilish-speak--prompt
@@ -217,7 +224,7 @@ overrides it."
         (let ((session (pilish-speak--session proc)))
           (pcase (plist-get event :type)
             ("message_end"
-             (pilish-speak--message-end session event))
+             (pilish-speak--message-end proc session event))
             ((or "error" "auto_retry_start")
              (elsay-stop session)
              (when (equal (plist-get event :type) "auto_retry_start")
@@ -237,6 +244,9 @@ overrides it."
                          (plist-get event :errorMessage))
                (pilish-speak--say proc "I'm back.")))
             ("agent_settled"
+             ;; The turn is over: a standing skip has nothing left to
+             ;; swallow, and must not eat the NEXT reply.
+             (process-put proc 'pilish-speak-skip nil)
              ;; JSON false arrives as :false, which is TRUTHY in
              ;; Elisp; only an explicit t means the reply was aborted.
              (when (eq t (plist-get event :aborted))
@@ -246,28 +256,38 @@ overrides it."
                             (format "observer error: %S" err))))
   nil)
 
-(defun pilish-speak--message-end (session event)
+(defun pilish-speak--message-end (proc session event)
   "Speak the finished reply (or clear on a send) at message_end."
   (let* ((message (plist-get event :message))
          (role (plist-get message :role)))
     (cond
      ((equal role "user")
-      ;; A send happened: this session's stale speech is dead.
+      ;; A send happened: this session's stale speech is dead, and a
+      ;; skip of the PREVIOUS turn must not swallow the reply to
+      ;; what was just sent.
+      (process-put proc 'pilish-speak-skip nil)
       (elsay-stop session))
      ((equal role "assistant")
-      (let* ((content (append (plist-get message :content) nil))
+      ;; A reply the user cut off is stale the moment it ends: its
+      ;; partial text narrates a thought already abandoned.  (A skip
+      ;; already implies this; the rule stands on its own.)
+      (cond
+       ((process-get proc 'pilish-speak-skip) nil)
+       ((equal (plist-get message :stopReason) "aborted") nil)
+       (t
+        (let* ((content (append (plist-get message :content) nil))
              (parts nil))
-        (dolist (block content)
-          (when (equal (plist-get block :type) "text")
-            (push (or (plist-get block :text) "") parts)))
-        ;; Rewriting mode: one streamed rewrite of the whole reply,
-        ;; chunked for TTS inside elsay (DESIGN.org 6.4).  FALLBACK
-        ;; keeps code out of the voice when the rewriter fails.
-        (let ((text (string-join (nreverse parts) "\n\n")))
-          (when (> (length (string-trim text)) 0)
-            (elsay-narrate text pilish-speak--prompt
-                           :session session
-                           :fallback #'pilish-speak--reference-code)))))
+          (dolist (block content)
+            (when (equal (plist-get block :type) "text")
+              (push (or (plist-get block :text) "") parts)))
+          ;; Rewriting mode: one streamed rewrite of the whole reply,
+          ;; chunked for TTS inside elsay (DESIGN.org 6.4).  FALLBACK
+          ;; keeps code out of the voice when the rewriter fails.
+          (let ((text (string-join (nreverse parts) "\n\n")))
+            (when (> (length (string-trim text)) 0)
+              (elsay-narrate text pilish-speak--prompt
+                             :session session
+                             :fallback #'pilish-speak--reference-code)))))))
      ;; Any other role (toolResult, ...) is machine traffic, never
      ;; narration: its text blocks are file contents and command
      ;; output, and speaking them reads the world aloud as if the
@@ -279,20 +299,49 @@ overrides it."
 (defun pilish-speak--exit-fn (proc _response)
   "Tear down speech for dying PROC."
   (when-let* ((s (process-get proc 'pilish-speak-session)))
-    (elsay-stop s)))
+    (elsay-stop s)
+    (setq pilish-speak--sessions
+          (cl-loop for pair in pilish-speak--sessions
+                   unless (eq (car pair) s) collect pair))))
 
 ;;;###autoload
 (defun pilish-speak-stop ()
   "Silence immediately: kill playback and drop everything queued
-for every pi chat."
+for every pi chat.
+
+Silence means NOW and STAYS: this also skips the replies still
+being generated, so a stop is not undone seconds later when those
+replies land."
   (interactive)
-  (cl-loop for b in (buffer-list)
-           when (and (local-variable-p 'pilish--process b)
-                     (process-live-p (buffer-local-value
-                                      'pilish--process b)))
-           do (elsay-stop
-               (pilish-speak--session
-                (buffer-local-value 'pilish--process b)))))
+  ;; Prune dead registrations as we go: a process can die without
+  ;; its exit hook ever firing.
+  (setq pilish-speak--sessions
+        (cl-loop for pair in pilish-speak--sessions
+                 when (process-live-p (cdr pair)) collect pair))
+  (dolist (pair pilish-speak--sessions)
+    ;; Same staying-quiet contract as `pilish-speak-skip': replies
+    ;; still being generated must not resurrect the voice.
+    (process-put (cdr pair) 'pilish-speak-skip t)
+    (elsay-stop (car pair))))
+
+;;;###autoload
+(defun pilish-speak-skip ()
+  "Skip this chat's current response.
+Silence NOW -- and stay silent: nothing more of the reply in
+progress is spoken, even parts not yet rewritten or synthesized.
+Speech resumes with the reply to your next message.  A skip
+anywhere in the turn (mid-generation, mid-rewrite, or during
+playback) covers the whole turn.  With no pi process at point,
+says so instead of guessing a chat."
+  (interactive)
+  (let ((proc (and (local-variable-p 'pilish--process)
+                   (processp pilish--process)
+                   (process-live-p pilish--process)
+                   pilish--process)))
+    (unless proc
+      (user-error "No pi session in this buffer"))
+    (process-put proc 'pilish-speak-skip t)
+    (elsay-stop (pilish-speak--session proc))))
 
 (define-minor-mode pilish-speak-mode
   "Speak Pi replies in this pilish chat buffer.
